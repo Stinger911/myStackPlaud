@@ -108,12 +108,23 @@ class Sessions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             for n in ("R0004ME.WAV", "R0004OT.WAV"):
-                (d / n).write_bytes(b"x" * 100)
+                (d / n).write_bytes(b"x" * 1000)
             me, ot, name = t.find_pair("R0004", d)
             self.assertEqual((me.name, ot.name, name), ("R0004ME.WAV", "R0004OT.WAV", "R0004"))
             me, ot, name = t.find_pair(str(d / "R0004OT.WAV"), None)
             self.assertEqual((me.name, ot.name, name), ("R0004ME.WAV", "R0004OT.WAV", "R0004"))
             self.assertEqual(t.find_pair(None, d)[2], "R0004")
+
+    def test_dictation_session_has_no_others_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "R0005ME.WAV").write_bytes(b"x" * 1000)
+            me, ot, name = t.find_pair("R0005", d)
+            self.assertEqual((me.name, ot, name), ("R0005ME.WAV", None, "R0005"))
+            me, ot, name = t.find_pair(str(d / "R0005ME.WAV"), None)
+            self.assertEqual((me.name, ot, name), ("R0005ME.WAV", None, "R0005"))
+            self.assertEqual(t.find_pair(None, d)[1], None)
 
 
 if __name__ == "__main__":

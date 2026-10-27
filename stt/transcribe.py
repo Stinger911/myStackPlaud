@@ -49,17 +49,20 @@ class Segment:
 
 # --------------------------------------------------------------------------- input files
 
-def find_pair(arg: str | None, directory: Path | None) -> tuple[Path, Path, str]:
-    """Return (me_path, others_path, session_name) for `R0004`, `R0004ME.WAV` or a path to either."""
+def find_pair(arg: str | None, directory: Path | None) -> tuple[Path, Path | None, str]:
+    """Return (me_path, others_path, session_name) for `R0004`, `R0004ME.WAV` or a path to either.
+
+    A dictation session (`mode=mic-only`) has no OT file: others_path is then None."""
     search = [directory] if directory else [d for d in CARD_DIRS if d.exists()] + [Path.cwd()]
     if arg is None:
-        # newest session that has both files
+        # newest session with audio in its microphone file (and in its OT file, if it has one)
         found = {}
         for d in search:
             for p in d.glob("R[0-9][0-9][0-9][0-9]ME.WAV"):
                 ot = p.with_name(p.name.replace("ME.WAV", "OT.WAV"))
-                if ot.exists() and p.stat().st_size > 512 and ot.stat().st_size > 512:
-                    found[p.name[:5]] = (p, ot)
+                if p.stat().st_size <= 512 or (ot.exists() and ot.stat().st_size <= 512):
+                    continue
+                found[p.name[:5]] = (p, ot if ot.exists() else None)
         if not found:
             raise SystemExit("no recordings found; pass a session name like R0004 or --dir")
         name = sorted(found)[-1]
@@ -67,16 +70,17 @@ def find_pair(arg: str | None, directory: Path | None) -> tuple[Path, Path, str]
     p = Path(arg)
     if p.suffix.lower() == ".wav":
         base = re.sub(r"(ME|OT)\.WAV$", "", p.name, flags=re.I)
-        return p.with_name(base + "ME.WAV"), p.with_name(base + "OT.WAV"), base
+        ot = p.with_name(base + "OT.WAV")
+        return p.with_name(base + "ME.WAV"), ot if ot.exists() else None, base
     m = re.fullmatch(r"R?(\d{1,4})", arg, flags=re.I)
     if not m:
         raise SystemExit(f"cannot understand session {arg!r}; use R0004 or a path to a .WAV")
     name = f"R{int(m.group(1)):04d}"
     for d in search:
         me, ot = d / f"{name}ME.WAV", d / f"{name}OT.WAV"
-        if me.exists() and ot.exists():
-            return me, ot, name
-    raise SystemExit(f"{name}ME.WAV / {name}OT.WAV not found in: {', '.join(map(str, search))}")
+        if me.exists():
+            return me, ot if ot.exists() else None, name
+    raise SystemExit(f"{name}ME.WAV not found in: {', '.join(map(str, search))}")
 
 
 # --------------------------------------------------------------------------- audio analysis
@@ -401,14 +405,16 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"{tool} not found (brew install ffmpeg)")
 
     me, others, name = find_pair(args.session, args.dir)
-    print(f"{name}: {me} + {others.name}")
-    duration = max(duration_s(me), duration_s(others))
+    print(f"{name}: {me}" + (f" + {others.name}" if others else " (dictation, microphone only)"))
+    duration = max(duration_s(me), duration_s(others) if others else 0)
     names = {"me": args.me_name, "others": args.others_name}
 
     all_segments: list[Segment] = []
     lang_weight: dict[str, int] = {}
     with tempfile.TemporaryDirectory() as td:
         for path, speaker in ((me, "me"), (others, "others")):
+            if path is None:
+                continue
             segs, lang, _ = process_stream(path, speaker, args, Path(td))
             all_segments += segs
             if lang and lang != "und":  # weight by amount of text: the stream with more words wins

@@ -261,6 +261,7 @@ extern "C" void app_main() {
 #endif
     constexpr int64_t kVolumeOverlayUs = 1'500'000;
     int64_t volume_overlay_until_us = 0;  // the volume bar is shown until then
+    bool dictation_forced = false;  // `D` in READY: microphone only even with a host
     bool host_muted = false;  // the overlay is shown when the host changes it
     BatteryMonitor battery_monitor;
     BatteryLevel battery_level = BatteryLevel::Ok;
@@ -271,6 +272,7 @@ extern "C" void app_main() {
     // plays once the files are closed: the microphone never hears either of them.
     constexpr int64_t kStartDelayUs = 120'000;  // the 80 ms beep plus a margin
     constexpr int64_t kFlashUs = 150'000;
+    bool session_dictation = false;  // mode of the running session
     int64_t start_at_us = 0;  // a start is waiting for its beep to end
     int64_t flash_until_us = 0;
     Flash flash_colour = Flash::None;
@@ -315,7 +317,14 @@ extern "C" void app_main() {
         else if (rec.state == RecorderState::Starting || rec.state == RecorderState::Stopping || start_at_us != 0)
             g0_ctx = G0Context::Busy;
         G0Output g0_out = g0.update(gpio_get_level(GPIO_NUM_0) == 0, g0_ctx, static_cast<uint32_t>(now_us / 1000));
+        // Dictation: no host (or `D`) means the microphone alone; decided in READY and kept by the session.
+        const bool dictation = rec.state == RecorderState::Idle || rec.state == RecorderState::NoSd
+                                   ? (dictation_forced || !connected)
+                                   : session_dictation;
+        if (start_at_us == 0 && (rec.state == RecorderState::Idle || rec.state == RecorderState::NoSd))
+            recorder_set_mic_only(dictation);
         if (g0_out.event == G0Event::Start && rec.state == RecorderState::Idle) {
+            session_dictation = dictation;
             audio_beep(Sound::Start);
             flash_colour = Flash::Green;
             flash_until_us = now_us + kFlashUs;
@@ -361,6 +370,12 @@ extern "C" void app_main() {
                     volume_overlay_until_us = now_us + kVolumeOverlayUs;
                     break;
                 }
+                case KeyAction::ToggleDictation:
+                    if (rec.state == RecorderState::Idle) {
+                        dictation_forced = !dictation_forced;
+                        if (quiet_card) audio_beep(Sound::Tick);
+                    }
+                    break;
                 case KeyAction::ToggleFiles:
 #if !CONFIG_MYPLAUD_SCREEN_TEST
                     // Only from READY with a card: nothing is open on the card, so the restart loses nothing.
@@ -381,6 +396,7 @@ extern "C" void app_main() {
         ScreenModel model;
         model.flash = now_us < flash_until_us ? flash_colour : Flash::None;
         model.host_mute = host_muted;
+        model.dictation = dictation;
         model.volume = now_us < volume_overlay_until_us ? static_cast<int8_t>(audio_level()) : -1;
         model.link = connected ? Link::UsbAudio : Link::Off;
         model.host_sound = connected && (now_us - last_sound_us) < kSilenceAfterUs;

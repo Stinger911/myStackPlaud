@@ -5,7 +5,7 @@
 // access, so they can be tested on the host: TCA8418 event decoding, the key map, the action table and the
 // auto-repeat of the volume keys.
 
-enum class KeyAction : uint8_t { None, ToggleDebug, VolumeUp, VolumeDown, ToggleFiles };
+enum class KeyAction : uint8_t { None, ToggleDebug, VolumeUp, VolumeDown, ToggleFiles, ToggleDictation };
 
 // The TCA8418 numbers keys k = 10 * Tr + Tc + 1 on its own 7x8 matrix; the Cardputer lays them out as a
 // 4x14 grid (same as the original Cardputer): col = Tr * 2 + (Tc > 3), row = Tc % 4.
@@ -55,6 +55,7 @@ inline KeyAction key_action(char c) {
         case '+': case '=': return KeyAction::VolumeUp;
         case '-': case '_': return KeyAction::VolumeDown;
         case 'f': case 'F': return KeyAction::ToggleFiles;
+        case 'd': case 'D': return KeyAction::ToggleDictation;
         default: return KeyAction::None;
     }
 }

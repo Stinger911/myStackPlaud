@@ -18,6 +18,7 @@ int main(){
   CHECK(key_action('=')==KeyAction::VolumeUp && key_action('+')==KeyAction::VolumeUp);
   CHECK(key_action('-')==KeyAction::VolumeDown && key_action('_')==KeyAction::VolumeDown);
   CHECK(key_action('f')==KeyAction::ToggleFiles && key_action('F')==KeyAction::ToggleFiles);
+  CHECK(key_action('d')==KeyAction::ToggleDictation && key_action('D')==KeyAction::ToggleDictation);
   CHECK(key_action('a')==KeyAction::None && key_action(0)==KeyAction::None);
   { KeyRepeater r; CHECK(r.press(KeyAction::VolumeUp,1000)==KeyAction::VolumeUp);
     CHECK(r.tick(1399)==KeyAction::None); CHECK(r.tick(1400)==KeyAction::VolumeUp);

@@ -10,6 +10,10 @@
 // Ask the writer task to start (when idle), stop (when recording) or acknowledge an error screen. Non-blocking.
 void recorder_toggle();
 
+// Dictation: record the microphone only (no OT file, `mode=mic-only` in the .TXT). Read when a session
+// starts, so set it before recorder_toggle(); changes while recording are ignored by the session.
+void recorder_set_mic_only(bool mic_only);
+
 // Feed one block of mono samples; ignored unless recording. Non-blocking, drops what does not fit.
 void recorder_feed_me(const int16_t *samples, size_t count);
 void recorder_feed_others(const int16_t *samples, size_t count);

@@ -115,6 +115,8 @@ int64_t s_stop_us = 0;
 std::atomic<bool> s_feed{false};
 std::atomic<int> s_state{kIdle};
 std::atomic<bool> s_toggle{false};
+std::atomic<bool> s_mic_only_req{false};  // dictation asked for by the UI
+std::atomic<bool> s_mic_only{false};      // dictation in the running session
 std::atomic<uint32_t> s_drops{0};          // all lost samples (silence included)
 std::atomic<uint32_t> s_drops_audible{0};  // lost samples that were not silence
 std::atomic<uint32_t> s_session{0};
@@ -239,8 +241,9 @@ bool start_session() {
     std::snprintf(path, sizeof(path), "%s/R%04uME.WAV", kDir, (unsigned)id);
     s_fd_me = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     std::snprintf(path, sizeof(path), "%s/R%04uOT.WAV", kDir, (unsigned)id);
-    s_fd_ot = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (s_fd_me < 0 || s_fd_ot < 0) {
+    s_mic_only = s_mic_only_req.load();
+    s_fd_ot = s_mic_only ? -1 : open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (s_fd_me < 0 || (s_fd_ot < 0 && !s_mic_only)) {
         ESP_LOGE(TAG, "cannot create files in %s", kDir);
         if (s_fd_me >= 0) close(s_fd_me);
         if (s_fd_ot >= 0) close(s_fd_ot);
@@ -249,7 +252,7 @@ bool start_session() {
         return false;
     }
     s_bytes_me = s_bytes_ot = 0;
-    if (!write_wav_header(s_fd_me, 0) || !write_wav_header(s_fd_ot, 0)) { s_state = kErrWrite; return false; }
+    if (!write_wav_header(s_fd_me, 0) || (!s_mic_only && !write_wav_header(s_fd_ot, 0))) { s_state = kErrWrite; return false; }
     for (Stream *st : {&s_me, &s_ot}) {
         st->fifo.discard(st->fifo.available());
         st->t0 = 0;
@@ -288,6 +291,7 @@ bool drain(bool final, uint32_t &write_max_ms) {
     struct Out { Stream *stream; int fd; uint32_t *bytes; };
     Out outs[2] = {{&s_me, s_fd_me, &s_bytes_me}, {&s_ot, s_fd_ot, &s_bytes_ot}};
     for (auto &o : outs) {
+        if (o.fd < 0) continue;  // dictation: no OT file
         while (true) {
             size_t avail = o.stream->fifo.available();
             if (avail < (final ? 1 : s_chunk_samples)) break;
@@ -322,24 +326,30 @@ void stop_session(StopReason reason) {
     char path[48];
     std::snprintf(path, sizeof(path), "%s/R%04u.TXT", kDir, (unsigned)s_session.load());
     if (FILE *f = std::fopen(path, "w")) {
-        std::fprintf(f, "rate=%u\nformat=s16le mono, data from byte %u\nme=R%04uME.WAV (microphone)\nothers=R%04uOT.WAV (host playback)\n",
-                     (unsigned)kUacSampleRate, (unsigned)kWavHeaderBytes, (unsigned)s_session.load(), (unsigned)s_session.load());
-        std::fprintf(f, "me_samples=%u\nothers_samples=%u\n", (unsigned)(s_bytes_me / 2), (unsigned)(s_bytes_ot / 2));
+        const bool mic_only = s_mic_only.load();
+        std::fprintf(f, "rate=%u\nformat=s16le mono, data from byte %u\nmode=%s\nme=R%04uME.WAV (microphone)\n",
+                     (unsigned)kUacSampleRate, (unsigned)kWavHeaderBytes, mic_only ? "mic-only" : "two-stream",
+                     (unsigned)s_session.load());
+        if (!mic_only) std::fprintf(f, "others=R%04uOT.WAV (host playback)\n", (unsigned)s_session.load());
+        std::fprintf(f, "me_samples=%u\n", (unsigned)(s_bytes_me / 2));
+        if (!mic_only) std::fprintf(f, "others_samples=%u\n", (unsigned)(s_bytes_ot / 2));
         std::fprintf(f, "stop_reason=%s\n", s_stop_reason);
         // dropped_samples counts everything that did not fit; dropped_audible leaves out lost silence
         // (typically the host stream while nothing is playing).
-        std::fprintf(f, "dropped_samples=%u\ndropped_audible=%u\ndropped_me=%u\ndropped_others=%u\n",
-                     (unsigned)s_drops.load(), (unsigned)s_drops_audible.load(), (unsigned)s_me.lost.load(),
-                     (unsigned)s_ot.lost.load());
-        std::fprintf(f, "t0_me_us=%lld\nt0_others_us=%lld\n", (long long)s_me.t0.load(), (long long)s_ot.t0.load());
+        std::fprintf(f, "dropped_samples=%u\ndropped_audible=%u\ndropped_me=%u\n", (unsigned)s_drops.load(),
+                     (unsigned)s_drops_audible.load(), (unsigned)s_me.lost.load());
+        if (!mic_only) std::fprintf(f, "dropped_others=%u\n", (unsigned)s_ot.lost.load());
+        std::fprintf(f, "t0_me_us=%lld\n", (long long)s_me.t0.load());
+        if (!mic_only) std::fprintf(f, "t0_others_us=%lld\n", (long long)s_ot.t0.load());
         // Wall clock of the session, to compare with the sample counts (clock drift, lost time).
         std::fprintf(f, "wall_us=%lld\n", (long long)(s_stop_us - s_start_us));
         std::fprintf(f, "sd_khz=%u\nchunk_samples=%u\nheap_free_at_init=%u\nheap_largest_block_at_init=%u\n",
                      (unsigned)s_sd_khz, (unsigned)s_chunk_samples, (unsigned)s_heap_free, (unsigned)s_heap_largest);
-        std::fprintf(f, "fifo_samples=%u\nfifo_me_samples=%u\nfifo_others_samples=%u\n",
-                     (unsigned)s_me.fifo.capacity(), (unsigned)s_me.fifo.capacity(), (unsigned)s_ot.fifo.capacity());
-        std::fprintf(f, "fifo_high_water_me=%u\nfifo_high_water_others=%u\n", (unsigned)s_me.high_water.load(),
-                     (unsigned)s_ot.high_water.load());
+        std::fprintf(f, "fifo_samples=%u\nfifo_me_samples=%u\n", (unsigned)s_me.fifo.capacity(),
+                     (unsigned)s_me.fifo.capacity());
+        if (!mic_only) std::fprintf(f, "fifo_others_samples=%u\n", (unsigned)s_ot.fifo.capacity());
+        std::fprintf(f, "fifo_high_water_me=%u\n", (unsigned)s_me.high_water.load());
+        if (!mic_only) std::fprintf(f, "fifo_high_water_others=%u\n", (unsigned)s_ot.high_water.load());
         std::fprintf(f, "write_max_ms=%u\nheader_sync_max_ms=%u\nstalls_over_200ms=%u\nheader_sync_s=%d\n",
                      (unsigned)s_write_max_ms.load(), (unsigned)s_sync_max_ms.load(), (unsigned)s_stalls.load(),
                      CONFIG_MYPLAUD_HEADER_SYNC_SECONDS);
@@ -354,6 +364,7 @@ void stop_session(StopReason reason) {
                          (unsigned)s.me_pct, (unsigned)s.ot_pct, (unsigned)s.lost);
         }
         for (auto &pair : {std::make_pair("me", &s_me), std::make_pair("others", &s_ot)}) {
+            if (mic_only && pair.second == &s_ot) continue;
             const Stream &st = *pair.second;
             std::fprintf(f, "drop_events_%s=%u\n", pair.first, (unsigned)st.events);
             for (uint32_t i = 0; i < std::min<uint32_t>(st.events, kMaxEvents); ++i)
@@ -491,7 +502,7 @@ void writer_task(void *) {
             last_space_us = now;
             update_free();
             uint64_t fb = s_free_bytes.load();
-            SpaceLevel lvl = fb == UINT64_MAX ? SpaceLevel::Ok : space_level(minutes_left(fb));
+            SpaceLevel lvl = fb == UINT64_MAX ? SpaceLevel::Ok : space_level(minutes_left(fb * (s_mic_only.load() ? 2 : 1)));
             s_low_space = lvl != SpaceLevel::Ok;
             if (lvl == SpaceLevel::Stop) {
                 s_state = kStopping;
@@ -504,7 +515,7 @@ void writer_task(void *) {
         // stalled the writer for ~450 ms, almost the whole FIFO.
         if (now - last_header_us > kHeaderUpdateUs / 2) {
             last_header_us = now;
-            bool ok = header_me_next ? write_wav_header(s_fd_me, s_bytes_me) : write_wav_header(s_fd_ot, s_bytes_ot);
+            bool ok = header_me_next || s_mic_only ? write_wav_header(s_fd_me, s_bytes_me) : write_wav_header(s_fd_ot, s_bytes_ot);
             header_me_next = !header_me_next;
             note_latency(esp_timer_get_time() - now, s_sync_max_ms);
             if (!ok) stop_session(StopReason::WriteError);
@@ -601,7 +612,11 @@ void recorder_stop_for_battery() {
 }
 
 void recorder_feed_me(const int16_t *samples, size_t count) { feed(s_me, samples, count); }
-void recorder_feed_others(const int16_t *samples, size_t count) { feed(s_ot, samples, count); }
+void recorder_feed_others(const int16_t *samples, size_t count) {
+    if (!s_mic_only.load(std::memory_order_relaxed)) feed(s_ot, samples, count);
+}
+
+void recorder_set_mic_only(bool mic_only) { s_mic_only_req.store(mic_only); }
 
 RecorderInfo recorder_info() {
     RecorderInfo info{};
@@ -620,7 +635,9 @@ RecorderInfo recorder_info() {
     info.elapsed_s = s_me_samples.load() / kUacSampleRate;
     info.drops = s_drops_audible.load();  // lost silence is not worth a warning
     uint64_t fb = s_free_bytes.load();
-    info.sd_minutes = fb == UINT64_MAX ? -1 : minutes_left(fb);
+    const bool mic_only = (info.state == RecorderState::Idle || info.state == RecorderState::NoSd) ? s_mic_only_req.load()
+                                                                                                  : s_mic_only.load();
+    info.sd_minutes = fb == UINT64_MAX ? -1 : minutes_left(fb * (mic_only ? 2 : 1));  // dictation writes half the bytes
     info.low_space = s_low_space.load();
     return info;
 }

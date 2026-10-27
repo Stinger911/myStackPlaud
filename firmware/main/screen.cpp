@@ -294,6 +294,7 @@ void draw_bar(int x, int y, float level, uint16_t colour) {
 void draw_levels(const ScreenModel &m) {
     draw_text("ME", 8, kLevelsY, 2, kGrey);
     draw_bar(34, kLevelsY + 3, m.level_me, kGreen);
+    if (m.dictation) return;  // no host stream is recorded
     draw_text("OT", 124, kLevelsY, 2, kGrey);
     draw_bar(150, kLevelsY + 3, m.level_ot, host_present(m.link) ? kCyan : kDim);  // no host: nothing to show
 }
@@ -310,6 +311,7 @@ Slot status_slot(const ScreenModel &m) {
         case Warning::Drop: return {"DROPPED", kRed};
         default: break;
     }
+    if (m.dictation) return {"MIC ONLY", kCyan};
     if (!host_present(m.link)) return {"NO HOST", kGrey};
     return m.host_sound ? Slot{"SOUND", kCyan} : Slot{"SILENCE", kGrey};
 }
