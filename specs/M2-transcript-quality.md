@@ -15,6 +15,11 @@ R0016 (28.5 min, 61 turns, about 9 min wall time; 5 min of a Russian call, then 
 4. **Header language.** `language: en` for a recording that starts with 5 min of Russian; a single value is wrong for mixed content (R2.4, R2.8).
 5. **Note date.** The device has no clock, so the note carries the processing date, not the recording date (R2.9).
 
+R0017 (62.5 min two-way Russian call, 0 dropped samples; 633 turns: 294 "Я", 339 "Остальные"; 2 536 s of ME speech, 1 972 s of OT speech; wall time not measured, roughly 30 min judging by file times, i.e. about 0.5x real time, which would just meet R2.3): a normal dialogue reads well, no huge turns (longest line about 1 100 characters, so problem 3 of R0016 needs long monologues), header `language: ru` is right. Remaining problems, all in the short lines (157 of 633 turns are Latin-script only, up to about 40 characters):
+6. **Foreign-language fillers in "Остальные":** "Gracias.", "Merci.", "Ich meine, das ist gut.", "Aha, schon wieder.", "Ja.", plus the Whisper marker "laughter laughter" and English guesses ("I don't know what this is."). A Russian-only session should not contain them; the language-aware filter of R2.2 (restrict to the session's languages) covers it.
+7. **Invented lines in "Я" again:** "I'm going to go." twice (43:46, 58:56; same text as in R0007), "Thank you." (57:09), "Ah ah, non mais..." (49:31) (R2.1, R2.2).
+8. **Backchannels.** "Mm-hmm." / "Mm-hm, mm-hm." appear in "Остальные" about every 10-30 s from the first minute. Some may be genuine listening sounds, some hallucinated on breath or noise; the 100 ms level frames cannot tell. Policy to decide: drop pure backchannels (default) or keep them behind an option (R2.2).
+
 ## Requirements
 1. **R2.1 Bleed gate.** A ME region is dropped or merged when the OT stream is loud in the same span and the ME level is below a margin over the ME noise floor (microphone picking up speakers). Margin and window are CLI options with defaults tuned on R0007.
 2. **R2.2 Hallucination filter.** Extend the short-phrase filter and make it language-aware; add per-stream VAD threshold (`--vad-threshold-me`, `--vad-threshold-others`). Filtered lines go to `Rnnnn.json` with a `filtered: true` flag instead of being lost (so tuning is auditable).
@@ -32,6 +37,7 @@ R0016 (28.5 min, 61 turns, about 9 min wall time; 5 min of a Russian call, then 
 - A3: PL, EN and mixed fixtures: all key phrases present; language per turn correct for >= 90% of turns.
 - A4: unit tests cover bleed gate, filter flags and the new options; all tests pass.
 - A5: R0016: no line in "Я" after 05:44 (the host plays a video, ME has no speech), no "Ну да, это субтитры." or isolated English filler in "Остальные" during the Russian part, no turn longer than the R2.7 limit, header lists `ru, en`.
+- A6: R0017: no line made only of Latin-script words in a session whose detected languages are Russian only, except an allow-listed set; "I'm going to go.", "Thank you." and "Ah ah, non mais..." are gone from "Я"; the backchannel policy is implemented and covered by a unit test; transcription time is printed and below 0.5x real time (31 min for this recording).
 
 ## Out of scope
 Diarization within one stream (the device already separates "me" and "others"), summaries (M3).
