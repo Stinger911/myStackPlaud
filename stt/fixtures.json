@@ -1,0 +1,95 @@
+{
+ "_comment": "Fixtures for stt/evaluate.py (M2, P1). Synthetic ones run anywhere on macOS; the real ones need the session copied back from the card. A fixture is skipped, never silently ignored, when its status is not 'ready'.",
+ "version": 1,
+ "defaults": {
+  "wer_max": 0.30,
+  "cer_max": 0.20,
+  "silent_violations_max": 0,
+  "invented_max": 0,
+  "latin_only_max": 0,
+  "key_phrase_recall_min": 1.0,
+  "rtf_max": 0.5
+ },
+ "fixtures": [
+  {
+   "name": "syn-ru-call",
+   "languages": ["ru"],
+   "notes": "Russian dialogue, 30 s. The host's stream bleeds into the microphone at -16 dB, as it does when the device is used without headphones: 'me' must stay empty between 15.5 and 20.5 s while 'others' speaks. This is the fixture for the bleed gate (P5) and the turn/silence rules.",
+   "source": {
+    "synthetic": {
+     "duration": 30,
+     "voices": {"me": "Milena", "others": "Milena"},
+     "bleed_db": -16,
+     "noise": true,
+     "utterances": [
+      {"speaker": "me", "at": 1.0, "text": "Здравствуйте, это Андрей, я вас слышу."},
+      {"speaker": "others", "at": 4.6, "text": "Привет, слышно меня хорошо?"},
+      {"speaker": "me", "at": 6.0, "text": "Да, слышно, я наушники включил."},
+      {"speaker": "others", "at": 9.5, "text": "Давай начнём с отчёта за прошлую неделю."},
+      {"speaker": "me", "at": 11.5, "text": "Отчёт я уже посмотрел, всё в порядке."},
+      {"speaker": "others", "at": 16.0, "text": "Тогда я отправлю письмо сегодня вечером."},
+      {"speaker": "me", "at": 21.0, "text": "Хорошо, я подожду до вечера."}
+     ]
+    }
+   },
+   "reference": {
+    "me": ["Здравствуйте, это Андрей, я вас слышу.", "Да, слышно, я наушники включил.",
+           "Отчёт я уже посмотрел, всё в порядке.", "Хорошо, я подожду до вечера."],
+    "others": ["Привет, слышно меня хорошо?", "Давай начнём с отчёта за прошлую неделю.",
+               "Тогда я отправлю письмо сегодня вечером."]
+   },
+   "silent": {"me": [[15.5, 20.5]], "others": [[24.5, 30.0]]},
+   "key_phrases": ["наушники", "отчёт", "письмо", "андрей"],
+   "thresholds": {"wer_max": 0.40, "cer_max": 0.25, "latin_only_max": 0, "rtf_max": 1.0}
+  },
+  {
+   "name": "syn-pl-short",
+   "languages": ["pl"],
+   "notes": "Polish dialogue, 16 s, clean streams. One data point for A3 (language per turn, PL recognition); not a substitute for a real recording. RTF is not checked against the A6 target here: two whisper-cli runs cost about 9 s each in model load alone, which a 16 s clip cannot amortise (set the threshold on the R0017 fixture instead).",
+   "source": {
+    "synthetic": {
+     "duration": 16,
+     "voices": {"me": "Zosia", "others": "Zosia"},
+     "noise": true,
+     "utterances": [
+      {"speaker": "me", "at": 1.0, "text": "Dzień dobry, tu Andrzej, słyszę cię dobrze."},
+      {"speaker": "others", "at": 4.3, "text": "Cześć, czy mnie słychać poprawnie?"},
+      {"speaker": "me", "at": 7.0, "text": "Tak, wszystko słychać, mam słuchawki."},
+      {"speaker": "others", "at": 11.0, "text": "Zaczynamy od raportu z zeszłego tygodnia."}
+     ]
+    }
+   },
+   "reference": {
+    "me": ["Dzień dobry, tu Andrzej, słyszę cię dobrze.", "Tak, wszystko słychać, mam słuchawki."],
+    "others": ["Cześć, czy mnie słychać poprawnie?", "Zaczynamy od raportu z zeszłego tygodnia."]
+   },
+   "silent": {"me": [[14.2, 16.0]], "others": [[14.2, 16.0]]},
+   "key_phrases": ["słuchawki", "raportu"],
+   "thresholds": {"wer_max": 0.35, "cer_max": 0.20, "rtf_max": 2.5}
+  },
+  {
+   "name": "real-r0016-video-tail",
+   "status": "todo - copy R0016 back to the Mac",
+   "languages": ["ru"],
+   "notes": "The negative test of A5: 5 min of Russian call, then the host plays an English video and nobody speaks into the microphone. Reference text for the call part must be hand-corrected; 'me' must stay empty from 05:44 on.",
+   "source": {"session": "R0016"},
+   "span": [60, 420],
+   "reference": {"me": [], "others": []},
+   "silent": {"me": [[264, 420]]},
+   "key_phrases": [],
+   "thresholds": {}
+  },
+  {
+   "name": "real-r0017-dialog",
+   "status": "todo - copy R0017 back to the Mac",
+   "languages": ["ru"],
+   "notes": "62.5 min two-way Russian call, 633 turns, no drops. Reference text for 90 s of normal dialogue: WER, turn structure, backchannels, RTF at the 0.5x limit of A6.",
+   "source": {"session": "R0017"},
+   "span": [600, 690],
+   "reference": {"me": [], "others": []},
+   "silent": {},
+   "key_phrases": [],
+   "thresholds": {}
+  }
+ ]
+}

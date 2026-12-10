@@ -28,6 +28,7 @@
 
 #include "audio.hpp"
 #include "config.hpp"
+#include "clock.hpp"
 #include "recorder.hpp"
 #include "debug.hpp"
 #include "file_mode.hpp"
@@ -36,6 +37,7 @@
 #include "link_debounce.hpp"
 #include "power_policy.hpp"
 #include "settings.hpp"
+#include "time_sync.hpp"
 #include "volume.hpp"
 #include "m5stack-cardputer.hpp"
 #include "sample_fifo.hpp"
@@ -198,6 +200,7 @@ extern "C" void app_main() {
     ESP_LOGI(TAG, "Cardputer variant detected, LCD ready");
 
     settings_init();
+    clock_init(nullptr);  // no card yet: NVS and the RTC counter only, the card stamp comes at first mount
     const bool file_mode = file_mode_boot_requested();  // `F` restarted the device into file mode
     FileModeState file_state = FileModeState::Ok;
     audio_set_level(settings_volume(kVolumeMax));  // applied to the codec once audio_start() has set it up
@@ -243,6 +246,9 @@ extern "C" void app_main() {
     gpio_config(&btn);
     if (file_mode) run_file_mode(file_state, bottom);
     recorder_init();
+    // One shot, in READY only: reads /sdcard/WIFI.TXT, joins, takes one SNTP reply, stops the radio.
+    // It cannot disturb a session (it refuses to start while one is running) and a failure is silent.
+    time_sync_start_once();
     G0Button g0;
 
     g_heartbeat_us = esp_timer_get_time();

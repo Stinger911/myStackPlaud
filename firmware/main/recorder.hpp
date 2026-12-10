@@ -38,3 +38,7 @@ void recorder_stop_for_battery();
 
 // Start the writer task. Call once.
 void recorder_init();
+
+// Mount the card on demand (idempotent, safe from another task). Used by the network time sync, which
+// reads its credentials from the card before the first session has mounted it.
+bool recorder_mount_card();

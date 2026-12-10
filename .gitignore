@@ -1,2 +1,4 @@
 launcher-backup.bin
 __pycache__/
+stt/.cache/
+*.nogit.*

@@ -22,9 +22,27 @@ only; external tools: `ffmpeg` and `whisper-cli` (whisper.cpp).
     python3 stt/transcribe.py R0004 --lang ru --out ~/Documents/notes
 
 The note goes to `~/Library/Mobile Documents/com~apple~CloudDocs/myPlaud/` (iCloud Drive, readable on the
-phone); change it with `--out` or `MYPLAUD_OUT`. The device has no clock, so the note date is today's
-(`--date` to override). `--backend stub` skips the ASR and prints a placeholder per detected speech
-region: it exercises everything else and needs no model.
+phone); change it with `--out` or `MYPLAUD_OUT`. The note date comes from the session's own `start=` in
+`R<nnnn>.TXT` when the device clock had a source, else from today (`--date` to override); the log line
+also prints `clock_source` and `clock_err_s`, so a dated session can be told from a guessed one.
+
+## Audacity projects
+
+Create an Audacity project from a session metadata file and its adjacent `ME.WAV` / `OT.WAV` files:
+
+    python3 stt/audacity_project.py /Volumes/M5CARD/MYPLAUD/R0024.TXT
+    python3 stt/audacity_project.py /Volumes/M5CARD/MYPLAUD/R0024.TXT --format aup
+
+The default `--format aup3` creates the modern single-file Audacity project; `--format aup` requests the
+legacy Audacity 2.x format. The requested format must match the running Audacity version. Audacity must
+be open with `mod-script-pipe` enabled in Modules preferences. The project is saved beside the TXT by
+default; `--output` changes its path. Existing projects are never overwritten. Session dropout events
+and logged SD slow-write seconds are imported as timeline labels. The project contains audio, so it can
+be large; the TXT files in `test.nogit.d` are metadata examples only and need their paired WAV files to
+build a project.
+
+`--backend stub` skips the ASR and prints a placeholder per detected speech region: it exercises
+everything else and needs no model.
 
 ## How it works
 
@@ -38,8 +56,64 @@ region: it exercises everything else and needs no model.
    Whisper invents text on non-speech ("Thank you.", "Okay."). Text without a letter or digit and
    segments outside detected speech are dropped as well. `--vad-threshold` (default 0.15) trades missing
    quiet speech against letting noise through.
-4. Segments of the two streams are merged by start time; consecutive segments of one speaker within 2 s
-   are joined into one turn.
+4. Language fix (`--lang auto` only; off with `--no-lang-fix`): when one language holds at least 60 % of a
+   stream's text, pieces up to 6 s that were detected as another language are decoded again in the dominant
+   one. A short Russian "Ага" is otherwise often heard as English "Mm-hmm". A truly mixed stream is left alone.
+5. Artifact filter (`--keep-artifacts` turns it off): short segments are dropped when they are a known
+   Whisper artifact ("Mm-hmm", "Gracias", "Thank you" ...), when they look like a subtitle credit up to 8 s
+   and 10 words long ("Субтитры создавал DimaTorzok", "Редактор субтитров ... Корректор А.Егорова": Whisper is
+   confident about these, so the probability gate cannot catch them; forcing the language makes them more
+   frequent), when they are up to 3 s long, in another writing
+   system than the session's language and whisper is unsure of them (mean token probability < 0.7), when
+   they are up to 3 s long with probability below `--min-conf` (default 0.3), or when they repeat the previous
+   segment. Everything dropped is listed with its reason under `dropped` in the JSON, and the pre-merge
+   segments with their `conf` and `lang` under `segments`, so a too-eager filter can be audited.
+6. Bleed gate (`--no-bleed-gate` turns it off): the microphone picks up the host's audio (speakers instead of
+   headphones), and the "me" stream then holds the other participants' words. A microphone segment is dropped
+   when it overlaps a host turn and (a) it is within 6 dB of the microphone's own noise floor — nothing was
+   said, so the words were invented; (b) it is 10 dB below this speaker's usual level (`--bleed-margin`); or
+   (c) its words are what the host says at the same time (`--bleed-similarity`, token containment, at least
+   three words). Dropped lines go to `dropped` in the JSON as `bleed-floor`, `bleed-level` or
+   `bleed-duplicate`, never silently.
+7. Backchannels (`--backchannels inline|drop|keep`, default `inline`): short listening sounds ("Mm-hmm",
+   "Ага", at most 3 words and 1.5 s) are folded into the other speaker's turn as `_(mm-hmm)_`, dropped
+   (listed in the JSON as `backchannel`), or kept as turns of their own.
+8. Segments of the two streams are merged by start time; consecutive segments of one speaker within 2 s
+   are joined into one turn, and a run is cut into turns of at most 60 s / 150 words (`--max-turn-s`,
+   `--max-turn-words`) at the longest pause. The header lists languages by share of speech time
+   (`language: ru 90%, en 9%`).
+9. Session health (R2.6): from `Rnnnn.TXT`, audible audio the recorder lost and an early stop are listed in the
+   front matter (`warning: 1.5 s of audio lost (me 1 s at 01:00)`, `warning: recording stopped early (sd_full)`)
+   and in the JSON under `health`. Lost silence is not reported; a clean session adds nothing.
+10. Chunking and speed: every ASR chunk costs a full 30 s encoder pass, so speech is packed into chunks of up
+    to 25 s of speech (`--pack-speech-s`, 0 = off; needs the VAD model). The pieces are joined by this script
+    with a 0.08 s gap and the times mapped back exactly; a segment that straddles two pieces is split at the
+    pause. Both streams go through one whisper-cli run (`--separate-runs` for one per stream). `--beam-size 1` /
+    `--no-fallback` are passed to whisper; they did not speed anything up on the fixtures.
+11. Timing: each run prints and stores (`timings` in the JSON) wall time, real-time factor and seconds per stage
+    and stream. `--parallel` processes the two streams side by side; it is off because it measured no faster.
+12. Tail (`--no-tail` turns it off): the sparse end of a recording (under 15 words per minute over at least
+   2 minutes, not starting in the first 60 %) is set apart under `## Хвост (после основной части)` after the
+   last pause of 10 s or more, and `tail_from` is added to the front matter. Nothing is deleted.
+
+## Measuring quality (M2)
+
+`evaluate.py` runs the pipeline on fixtures with a hand-written reference and scores the result:
+
+    python3 stt/evaluate.py --label baseline        # every runnable fixture, result in specs/results/
+    python3 stt/evaluate.py --dry-run               # build the clips, no ASR
+    python3 stt/evaluate.py --only syn-ru-call --label tune-1
+    python3 stt/evaluate.py --compare specs/results/a.json specs/results/b.json
+    python3 stt/evaluate.py --arg "--no-lang-fix"   # pass an option through to transcribe.py
+
+A fixture in `fixtures.json` is a short clip with `reference` text per stream, `silent` spans that must
+produce no line at all, `key_phrases` that must survive, and optional `thresholds`. Synthetic fixtures
+are built from `say` (voices `Milena` ru, `Zosia` pl) so the harness runs on any Mac; `syn-ru-call` puts
+the host's stream into the microphone at -16 dB to reproduce the bleed of a speakers-instead-of-headphones
+session. Real fixtures name a session and are skipped with a message until its WAVs are on the disk.
+`specs/results/*.json` holds the metric per run (WER, CER, silent-span violations, invented lines,
+Latin-only lines, key phrases, turn length, wall time and RTF) plus the turns themselves, which is what
+`--compare` diffs. The exit status is 1 when a fixture misses its thresholds.
 
 ## Limits (known)
 
@@ -48,5 +122,7 @@ region: it exercises everything else and needs no model.
   Unit tests: `python3 -m unittest discover -s stt/tests`.
 - The language is detected per piece (up to 28 s), so mixing inside one piece will be uneven.
 - Streams are aligned to one 10 ms block on the device; acoustic leakage of the host audio into the
-  microphone (speaker instead of headphones) can produce duplicate lines in the "me" stream.
+  microphone (speaker instead of headphones) can produce duplicate lines in the "me" stream. The bleed
+  gate removes leakage that overlaps a host turn and is either quieter than the speaker or repeats the
+  host's words; leakage that matches neither signal survives.
 - Remote ASR fallback (see `INTENT.md`) is not implemented yet.

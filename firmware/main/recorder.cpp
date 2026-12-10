@@ -18,10 +18,12 @@
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdmmc_cmd.h"
 
 #include "config.hpp"
+#include "clock.hpp"
 #include "power_policy.hpp"
 #include "sample_fifo.hpp"
 #include "wav_header.hpp"
@@ -38,6 +40,8 @@ constexpr gpio_num_t kSdMiso = GPIO_NUM_39;
 constexpr gpio_num_t kSdCs = GPIO_NUM_12;
 constexpr char kMount[] = "/sdcard";
 constexpr char kDir[] = "/sdcard/MYPLAUD";
+// Left by the computer while the card is mounted in file mode: `t=<unix seconds>` (see clock.hpp).
+constexpr char kClockFile[] = "/sdcard/CLOCK.TXT";
 
 // SD write size: a multiple of the 512-byte sector, up to one 16 KiB FAT cluster. The audio starts at
 // byte 512 of the file (see wav_header.hpp), so every write is sector-aligned and goes to the card as
@@ -111,6 +115,11 @@ uint32_t s_late_max_ms = 0;               // latest wake-up of the writer task (
 SlowSecond s_slow[kMaxSlow] = {};
 uint32_t s_slow_count = 0;                // may exceed kMaxSlow
 int64_t s_start_us = 0;
+// Wall clock at the start of the session, for the .TXT and the transcription pipeline (clock.hpp). The
+// recorder timeline stays on s_start_us: a clock step must not move sample positions.
+time_t s_start_unix = 0;
+ClockState s_start_clock;
+char s_start_iso[24] = {};  // "YYYY-MM-DDTHH:MM:SS", local time
 int64_t s_stop_us = 0;
 std::atomic<bool> s_feed{false};
 std::atomic<int> s_state{kIdle};
@@ -141,8 +150,24 @@ int16_t *s_chunk = nullptr;
 size_t s_chunk_samples = 0;
 
 // Try the configured SPI clock first and fall back to 20 MHz, which every card accepts.
+// The card can be mounted from two tasks now (a session start and the network time sync), and the SPI bus
+// and the VFS registration cannot be set up twice, so the mount paths take a lock. Created in
+// recorder_init(), before either task exists.
+SemaphoreHandle_t s_sd_lock = nullptr;
+
+struct SdLock {
+    SdLock() {
+        if (s_sd_lock) xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    }
+    ~SdLock() {
+        if (s_sd_lock) xSemaphoreGive(s_sd_lock);
+    }
+};
+
 bool mount_sd() {
     if (s_mounted) return true;
+    SdLock lock;
+    if (s_mounted) return true;  // another task got there first
     const int freqs[] = {CONFIG_MYPLAUD_SD_FREQ_KHZ, 20000};
     for (size_t i = 0; i < std::size(freqs); ++i) {
         if (i > 0 && freqs[i] == freqs[0]) break;
@@ -185,6 +210,8 @@ bool mount_sd() {
 }
 
 void unmount_sd() {
+    if (!s_mounted) return;
+    SdLock lock;
     if (!s_mounted) return;
     esp_vfs_fat_sdcard_unmount(kMount, s_card);
     spi_bus_free(kSdHost);
@@ -232,6 +259,7 @@ uint32_t next_session_id() {
 bool start_session() {
     if (!s_alloc_ok) { ESP_LOGE(TAG, "no buffers"); s_state = kErrWrite; return false; }
     if (!mount_sd()) { s_state = kErrNoSd; return false; }
+    clock_seed_from_card(kClockFile);  // the latest stamp the computer left, before the files are named
     s_stop_request = 0;
     s_low_space = false;
     update_free();
@@ -273,6 +301,9 @@ bool start_session() {
     s_late_max_ms = 0;
     s_slow_count = 0;
     s_start_us = esp_timer_get_time();
+    s_start_unix = clock_now();
+    s_start_clock = clock_state();
+    clock_format_at(s_start_unix, "%Y-%m-%dT%H:%M:%S", s_start_iso, sizeof(s_start_iso));
     s_session = id;
     s_feed = true;
     ESP_LOGI(TAG, "recording session %u", (unsigned)id);
@@ -343,6 +374,12 @@ void stop_session(StopReason reason) {
         if (!mic_only) std::fprintf(f, "t0_others_us=%lld\n", (long long)s_ot.t0.load());
         // Wall clock of the session, to compare with the sample counts (clock drift, lost time).
         std::fprintf(f, "wall_us=%lld\n", (long long)(s_stop_us - s_start_us));
+        // Wall clock the files belong to: `start` is local time, `start_unix` the same instant in UTC.
+        // clock_err_s says how wrong that may be (0 = synced to second, -1 = unknown), so the pipeline
+        // can tell a dated session from a guessed one instead of trusting both alike.
+        std::fprintf(f, "start=%s\nstart_unix=%lld\nclock_source=%s\nclock_err_s=%lld\n", s_start_iso,
+                     (long long)s_start_unix, clock_source_name(s_start_clock.source),
+                     (long long)s_start_clock.error_s);
         std::fprintf(f, "sd_khz=%u\nchunk_samples=%u\nheap_free_at_init=%u\nheap_largest_block_at_init=%u\n",
                      (unsigned)s_sd_khz, (unsigned)s_chunk_samples, (unsigned)s_heap_free, (unsigned)s_heap_largest);
         std::fprintf(f, "fifo_samples=%u\nfifo_me_samples=%u\n", (unsigned)s_me.fifo.capacity(),
@@ -373,6 +410,7 @@ void stop_session(StopReason reason) {
         }
         std::fclose(f);
     }
+    clock_save();  // the session end is the moment worth remembering across a power cycle
     ESP_LOGI(TAG, "session %u done: me=%u others=%u samples, dropped=%u (audible %u)", (unsigned)s_session.load(),
              (unsigned)(s_bytes_me / 2), (unsigned)(s_bytes_ot / 2), (unsigned)s_drops.load(),
              (unsigned)s_drops_audible.load());
@@ -597,6 +635,7 @@ bool alloc_buffers() {
 }  // namespace
 
 void recorder_init() {
+    s_sd_lock = xSemaphoreCreateMutex();
     s_alloc_ok = alloc_buffers();
     ESP_LOGI(TAG, "buffers %s: FIFO %u + %u samples (%u ms each), chunk %u samples, heap free %u largest %u",
              s_alloc_ok ? "ok" : "FAILED", (unsigned)s_me.fifo.capacity(), (unsigned)s_ot.fifo.capacity(),
@@ -606,6 +645,8 @@ void recorder_init() {
 }
 
 void recorder_toggle() { s_toggle.store(true); }
+
+bool recorder_mount_card() { return mount_sd(); }
 
 void recorder_stop_for_battery() {
     if (s_state.load() == kRecording) s_stop_request = static_cast<int>(StopReason::Battery);

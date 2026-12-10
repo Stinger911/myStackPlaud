@@ -73,6 +73,60 @@ Take a backup first: `python -m esptool --chip esp32s3 -p PORT read_flash 0 0x80
 3. Speaker output to the 3.5 mm jack (`play_audio`).
 4. Record both streams to SD with timestamps.
 
+## Wall clock and file dates
+
+The device has neither a battery-backed RTC chip nor a network in this build, so the clock is built from
+what is available and always says where it came from (`main/clock.hpp`):
+
+- **`/CLOCK.TXT` on the card** (`t=<unix seconds>`, optional `tz=`) — written by the computer while the
+  card is mounted in file mode: `printf 't=%s\n' "$(date +%s)" > /Volumes/M5CARD/CLOCK.TXT`. Read at
+  every mount, before the session files are created. A stamp that would move the clock *backwards* is a
+  floor, not a resync: it is logged and ignored.
+- **NVS** — the value saved at each session end; after a power-on it restores the date, not the second.
+- **RTC counter** — survives a software restart, so the clock keeps running across the `F` / file-mode
+  restart. `CONFIG_RTC_CLK_SRC_INT_RC`: it is the internal RC oscillator calibrated against the 40 MHz
+  crystal, not a 32 kHz one, so it drifts; each resync logs the measured drift in seconds.
+- **Host over USB, SNTP** — `clock_set(t, ClockSource::kHost/kSntp, 0)`, the only sources trusted to the
+  second. Nothing wires them up yet.
+
+`R<nnnn>.TXT` carries `start=` (local time, `YYYY-MM-DDTHH:MM:SS`), `start_unix=` and
+`clock_source=` / `clock_err_s=` (0 = synced, -1 = unknown), and `stt/transcribe.py` dates the note from
+`start=` instead of the day it happens to be run. FAT timestamps come from the same clock for free:
+`get_fattime()` in the FATFS port reads `time()`, so creation and modification times are right as soon as
+the clock is set — at 2 s granularity, which is all FAT has, and in local time, which is why `TZ` is set
+in `clock_init()`. Nothing in the recorder timeline uses the wall clock: durations and drop positions stay
+on `esp_timer_get_time()`, so a clock step cannot move a sample.
+
+### Network time (SNTP)
+
+`main/time_sync.cpp` runs once at boot, in READY only: it reads `/WIFI.TXT` from the card
+
+```
+ssid=MyNetwork
+pass=secret            # omit or leave empty for an open network
+ntp=pool.ntp.org       # optional
+```
+
+joins, takes one SNTP reply, hands it to the clock (`ClockSource::kSntp`, error 0) and stops the radio
+again (`esp_wifi_stop` + `esp_wifi_deinit`) so neither the current draw nor the PHY's share of core 0
+outlives the sync. Two guards: it does not start while a session is running, and it does not start with
+less than 96 KB of free heap — the FIFOs take whatever the heap has, so a build at `MYPLAUD_FIFO_LOG2=17`
+may need 16 before the radio can come up. The credentials live on the card rather than in flash or
+`sdkconfig` (the driver keeps `WIFI_STORAGE_RAM`), so no secret has to be committed.
+
+What it costs, measured on this tree (esp32s3, IDF v5.4):
+
+| build | binary | 1 MB slot | 1.5 MB slot |
+|---|---|---|---|
+| before any of this work | 759 520 B | fits, 282 KiB free | — |
+| + SNTP, default Wi-Fi config | 1 266 032 B | **over by 212 KiB** | fits, 300 KiB free |
+| + SNTP, Wi-Fi trimmed (no softap / enterprise / WPA3-SAE / IPv6 / mDNS) | 1 164 544 B | still over by 113 KiB | fits, 399 KiB free |
+| + SNTP, trimmed, `SINGLE_APP_LARGE` (current) | 1 164 720 B | — | fits, 398 KiB free |
+
+So the radio costs 495 KiB as configured by default and 396 KiB once trimmed; either way the 1 MB factory
+slot is gone. The biggest single items are the 802.11 stack itself (`libnet80211` 110 KB, `liblwip` 65 KB,
+`libpp` 59 KB, `libmbedcrypto` 55 KB, `libwpa_supplicant` 26 KB).
+
 ## SD recording
 
 Short press on G0 starts a recording; stopping needs a 1 s hold (progress ring and `HOLD TO STOP`; releasing earlier

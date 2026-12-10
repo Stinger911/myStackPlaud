@@ -1,0 +1,217 @@
+{
+ "label": "packed",
+ "created": "2026-12-03T23:04:01",
+ "fixtures_file": "/Users/stinger/Work/Lab18/m5sPlaud/stt/fixtures.json",
+ "environment": {
+  "whisper": "whisper.cpp version: 1.9.6",
+  "ffmpeg": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "python": "3.15.2",
+  "cpu": "Apple M3",
+  "cores": 8,
+  "load_1min": 1.23,
+  "machine": "Darwin arm64"
+ },
+ "args": {
+  "model": null,
+  "lang": null,
+  "threads": null,
+  "extra": null
+ },
+ "results": [
+  {
+   "audio_s": 30.0,
+   "wall_s": 12.37,
+   "rtf": 0.412,
+   "turns": 6,
+   "body_turns": 6,
+   "tail_from": null,
+   "language": "ru",
+   "wer": 0.0,
+   "cer": 0.0,
+   "per_stream": {
+    "me": {
+     "ref_words": 23,
+     "word_errors": 0,
+     "wer": 0.0,
+     "cer": 0.0
+    },
+    "others": {
+     "ref_words": 17,
+     "word_errors": 0,
+     "wer": 0.0,
+     "cer": 0.0
+    }
+   },
+   "silent_violations": [
+    {
+     "speaker": "me",
+     "span": [
+      15.5,
+      20.5
+     ],
+     "start": 18.33,
+     "text": "Хорошо, я подожду до вечера"
+    }
+   ],
+   "invented": [],
+   "latin_only": [],
+   "key_phrases": {
+    "found": [
+     "наушники",
+     "отчёт",
+     "письмо",
+     "андрей"
+    ],
+    "missing": []
+   },
+   "turn_s": {
+    "p90": 4.9,
+    "max": 7.3
+   },
+   "dropped": [
+    {
+     "start": 3.9,
+     "text": "Привет, слышно меня хорошо?",
+     "reason": "bleed-level"
+    },
+    {
+     "start": 8.7,
+     "text": "Давай начнем с отчета за прошлую неделю",
+     "reason": "bleed-level"
+    },
+    {
+     "start": 14.1,
+     "text": "Тогда я отправлю письмо сегодня вечером",
+     "reason": "bleed-level"
+    }
+   ],
+   "checks": {
+    "wer": true,
+    "cer": true,
+    "silent": false,
+    "invented": true,
+    "language": true,
+    "key_phrases": true,
+    "rtf": true,
+    "latin_only": true
+   },
+   "pass": false,
+   "turn_text": [
+    "00:00 me: Здравствуйте, это Андрей, я вас слышу",
+    "00:04 others: Привет, слышно меня хорошо? Давай начнем с отчета за прошлую неделю.",
+    "00:06 me: Да, слышно, я наушники включил",
+    "00:11 me: Отчет я уже посмотрел, все в порядке",
+    "00:16 others: Тогда я отправлю письмо сегодня вечером.",
+    "00:18 me: Хорошо, я подожду до вечера"
+   ],
+   "name": "syn-ru-call",
+   "session": "R9001",
+   "load_1min": 1.34,
+   "timing_reliable": true,
+   "stdout": [
+    "PROGRESS {\"stage\": \"starting\", \"message\": \"Found recording R9001\", \"session\": \"R9001\"}",
+    "R9001: /Users/stinger/Work/Lab18/m5sPlaud/stt/.cache/fixtures/syn-ru-call/R9001ME.WAV + R9001OT.WAV",
+    "PROGRESS {\"stage\": \"analysis\", \"message\": \"Analyzing me audio\", \"speaker\": \"me\"}",
+    "  me: threshold -59.6 dBFS, 5 speech regions, 19.5 s of speech",
+    "PROGRESS {\"stage\": \"preparation\", \"message\": \"Preparing me audio\", \"speaker\": \"me\"}",
+    "PROGRESS {\"stage\": \"analysis\", \"message\": \"Analyzing others audio\", \"speaker\": \"others\"}",
+    "  others: threshold -59.8 dBFS, 3 speech regions, 8.9 s of speech",
+    "PROGRESS {\"stage\": \"preparation\", \"message\": \"Preparing others audio\", \"speaker\": \"others\"}",
+    "PROGRESS {\"stage\": \"transcription\", \"message\": \"Transcribing me + others (2 chunks, one run)\"}",
+    "PROGRESS {\"stage\": \"postprocessing\", \"message\": \"Merging streams and filtering segments\"}",
+    "  bleed: dropped 3 microphone segment(s): bleed-level 3",
+    "  time: 12.3 s, 0.41x real time (one run streams, 12.2 s); me: analysis 0.1, prepare 0.6, decode 10.8, filter 0.0; others: analysis 0.1, prepare 0.6, decode 0.0, filter 0.0",
+    "PROGRESS {\"stage\": \"writing\", \"message\": \"Writing transcript and JSON\", \"session\": \"R9001\"}",
+    "wrote /Users/stinger/Work/Lab18/m5sPlaud/stt/.cache/out/syn-ru-call/2026-12-03 R9001.md  (6 turns)",
+    "PROGRESS {\"stage\": \"complete\", \"message\": \"Transcription complete\", \"session\": \"R9001\", \"turns\": 6}"
+   ]
+  },
+  {
+   "audio_s": 16.0,
+   "wall_s": 10.1,
+   "rtf": 0.631,
+   "turns": 3,
+   "body_turns": 3,
+   "tail_from": null,
+   "language": "pl",
+   "wer": 0.0,
+   "cer": 0.0,
+   "per_stream": {
+    "me": {
+     "ref_words": 12,
+     "word_errors": 0,
+     "wer": 0.0,
+     "cer": 0.0
+    },
+    "others": {
+     "ref_words": 11,
+     "word_errors": 0,
+     "wer": 0.0,
+     "cer": 0.0
+    }
+   },
+   "silent_violations": [],
+   "invented": [],
+   "latin_only": [],
+   "key_phrases": {
+    "found": [
+     "słuchawki",
+     "raportu"
+    ],
+    "missing": []
+   },
+   "turn_s": {
+    "p90": 3.1,
+    "max": 9.1
+   },
+   "dropped": [],
+   "checks": {
+    "wer": true,
+    "cer": true,
+    "silent": true,
+    "invented": true,
+    "language": true,
+    "key_phrases": true,
+    "rtf": true,
+    "latin_only": true
+   },
+   "pass": true,
+   "turn_text": [
+    "00:00 me: Dzień dobry, tu Andrzej, słyszę Cię dobrze.",
+    "00:04 others: Cześć, czy mnie słychać poprawnie? Zaczynamy od raportu z zeszłego tygodnia.",
+    "00:07 me: Tak, wszystko słychać, mam słuchawki."
+   ],
+   "name": "syn-pl-short",
+   "session": "R9002",
+   "load_1min": 1.23,
+   "timing_reliable": true,
+   "stdout": [
+    "PROGRESS {\"stage\": \"starting\", \"message\": \"Found recording R9002\", \"session\": \"R9002\"}",
+    "R9002: /Users/stinger/Work/Lab18/m5sPlaud/stt/.cache/fixtures/syn-pl-short/R9002ME.WAV + R9002OT.WAV",
+    "PROGRESS {\"stage\": \"analysis\", \"message\": \"Analyzing me audio\", \"speaker\": \"me\"}",
+    "  me: threshold -59.8 dBFS, 2 speech regions, 7.5 s of speech",
+    "PROGRESS {\"stage\": \"preparation\", \"message\": \"Preparing me audio\", \"speaker\": \"me\"}",
+    "PROGRESS {\"stage\": \"analysis\", \"message\": \"Analyzing others audio\", \"speaker\": \"others\"}",
+    "  others: threshold -59.8 dBFS, 2 speech regions, 6.1 s of speech",
+    "PROGRESS {\"stage\": \"preparation\", \"message\": \"Preparing others audio\", \"speaker\": \"others\"}",
+    "PROGRESS {\"stage\": \"transcription\", \"message\": \"Transcribing me + others (2 chunks, one run)\"}",
+    "PROGRESS {\"stage\": \"postprocessing\", \"message\": \"Merging streams and filtering segments\"}",
+    "  time: 10.0 s, 0.63x real time (one run streams, 9.9 s); me: analysis 0.1, prepare 0.3, decode 9.2, filter 0.0; others: analysis 0.1, prepare 0.3, decode 0.0, filter 0.0",
+    "PROGRESS {\"stage\": \"writing\", \"message\": \"Writing transcript and JSON\", \"session\": \"R9002\"}",
+    "wrote /Users/stinger/Work/Lab18/m5sPlaud/stt/.cache/out/syn-pl-short/2026-12-03 R9002.md  (3 turns)",
+    "PROGRESS {\"stage\": \"complete\", \"message\": \"Transcription complete\", \"session\": \"R9002\", \"turns\": 3}"
+   ]
+  }
+ ],
+ "skipped": [
+  {
+   "name": "real-r0016-video-tail",
+   "why": "todo - copy R0016 back to the Mac"
+  },
+  {
+   "name": "real-r0017-dialog",
+   "why": "todo - copy R0017 back to the Mac"
+  }
+ ],
+ "pass": false
+}

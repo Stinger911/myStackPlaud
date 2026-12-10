@@ -1,5 +1,6 @@
 idf_component_register(
     SRCS "main.cpp" "screen.cpp" "audio.cpp" "recorder.cpp" "keyboard.cpp" "settings.cpp" "file_mode.cpp"
+         "clock.cpp" "time_sync.cpp"
     INCLUDE_DIRS "."
 )
 

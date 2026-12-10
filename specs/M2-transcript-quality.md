@@ -1,6 +1,7 @@
 # M2. Transcript quality and speed
 
 Status: draft, 2026-10-16
+Companion: `M2-proposals.md` (2026-11-10) — how to get from here to the requirements below, with the evidence that changed the plan (R0007 bleed is invention, not echo).
 
 ## Goal
 A usable speaker-labelled transcript within about half the meeting length after the card is read, with no isolated fake lines, for Russian, Polish, English and mixed speech.

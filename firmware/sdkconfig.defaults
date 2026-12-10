@@ -16,3 +16,15 @@ CONFIG_UAC_SUPPORT_MACOS=y
 
 # GPIO43 is both UART0 TX and the I2S word-select line of the codec; keep the UART console off in the USB-audio build
 CONFIG_ESP_CONSOLE_NONE=y
+
+# Network time (main/time_sync.cpp) brings in the Wi-Fi stack: measured 759 KB -> 1164 KB, which does not
+# fit the 1 MB factory slot, so the app partition grows to 1.5 MB (the flash is 8 MB).
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_PARTITION_TABLE_FILENAME="partitions_singleapp_large.csv"
+
+# A station that takes one SNTP reply needs none of this; together they were ~99 KB of the binary.
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=n
+CONFIG_LWIP_IPV6=n
+CONFIG_LWIP_DNS_SUPPORT_MDNS_QUERIES=n
