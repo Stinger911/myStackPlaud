@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Turn a myPlaud recording (two WAV files) into a speaker-labelled transcript.
+"""Turn a myPlaud export (R<nnnn>.TXT + one or two WAV files) into a speaker-labelled transcript.
 
-The device writes two aligned mono WAV files per session:
+The device writes two aligned mono WAV files per session (one in microphone-only mode):
     R<nnnn>ME.WAV  - the microphone ("me")
-    R<nnnn>OT.WAV  - what the host played ("others")
-Each stream is transcribed on its own (so the speaker label is free, no diarization needed),
-silent stretches are dropped (Whisper hallucinates on silence), and the two are merged by time
-into a Markdown note.
+    R<nnnn>OT.WAV  - what the host played ("others"), absent in a dictation session
+    R<nnnn>.TXT    - session metadata (date, drops, stop reason)
+Each stream is transcribed on its own, silent stretches are dropped (Whisper hallucinates on silence),
+and speaker diarization (diarize.py, optional packages) splits a stream that holds several people: the
+remote participants in the host stream, everyone in the room in a microphone-only session. The streams
+are merged by time into one Markdown note with one label per speaker.
 
-Local by default: whisper.cpp (`whisper-cli`) + ffmpeg. Python standard library only.
+Local by default: whisper.cpp (`whisper-cli`) + ffmpeg, plus sherpa-onnx for diarization. Without the
+diarization packages the tool still runs on the Python standard library and labels by stream only.
+
+Front ends (a GUI, the desktop app) drive it through the command line: arguments in, `PROGRESS {json}`
+lines on stdout while it works, the `.md` and `.json` it writes, and the exit status (0 = written).
 """
 
 from __future__ import annotations
@@ -35,9 +41,12 @@ MODEL_DIR = Path(os.environ.get("MYPLAUD_MODELS", Path.home() / ".cache" / "mypl
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{name}.bin"
 VAD_NAME = "silero-v5.1.2"
 VAD_URL = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-{name}.bin"
+_ICLOUD = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
 DEFAULT_OUT = Path(os.environ.get(
-    "MYPLAUD_OUT", Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "myPlaud"))
-CARD_DIRS = [Path("/Volumes/M5CARD/MYPLAUD")]
+    "MYPLAUD_OUT", _ICLOUD / "myPlaud" if sys.platform == "darwin" else Path.home() / "Documents" / "myPlaud"))
+_USER = os.environ.get("USER", "")
+CARD_DIRS = [Path("/Volumes/M5CARD/MYPLAUD"), *sorted(Path("/media").glob(f"{_USER}/*/MYPLAUD")),
+             *sorted(Path("/run/media").glob(f"{_USER}/*/MYPLAUD"))] if _USER else [Path("/Volumes/M5CARD/MYPLAUD")]
 
 FRAME_S = 0.1  # analysis frame for the activity detector
 
@@ -58,7 +67,11 @@ def find_pair(arg: str | None, directory: Path | None) -> tuple[Path, Path | Non
     """Return (me_path, others_path, session_name) for `R0004`, `R0004ME.WAV` or a path to either.
 
     A dictation session (`mode=mic-only`) has no OT file: others_path is then None."""
+    if arg is not None and Path(arg).is_dir():      # an export folder
+        directory, arg = Path(arg), None
     search = [directory] if directory else [d for d in CARD_DIRS if d.exists()] + [Path.cwd()]
+    if arg is None and directory is not None and not any(directory.glob("R[0-9][0-9][0-9][0-9]ME.WAV")):
+        return generic_export(directory)
     if arg is None:
         # newest session with audio in its microphone file (and in its OT file, if it has one)
         found = {}
@@ -73,6 +86,15 @@ def find_pair(arg: str | None, directory: Path | None) -> tuple[Path, Path | Non
         name = sorted(found)[-1]
         return (*found[name], name)
     p = Path(arg)
+    if p.suffix.lower() == ".txt":       # the session's metadata file: its WAVs sit beside it
+        if not p.exists():
+            raise SystemExit(f"{p} not found")
+        for cand in (p.with_name(p.stem + "ME.WAV"), p.with_name(p.stem + "me.wav")):
+            if cand.exists():
+                p = cand
+                break
+        else:
+            return generic_export(p.parent, txt=p)
     if p.suffix.lower() == ".wav":
         base = re.sub(r"(ME|OT)\.WAV$", "", p.name, flags=re.I)
         ot = p.with_name(base + "OT.WAV")
@@ -88,11 +110,50 @@ def find_pair(arg: str | None, directory: Path | None) -> tuple[Path, Path | Non
     raise SystemExit(f"{name}ME.WAV not found in: {', '.join(map(str, search))}")
 
 
+def generic_export(folder: Path, txt: Path | None = None) -> tuple[Path, Path | None, str]:
+    """An export whose files were renamed: one `.txt` and one or two `.wav` in a folder. The microphone file
+    is the one named like `me`/`mic` (or the only one), the host file the one named like `ot`/`others`/`host`."""
+    wavs = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".wav" and p.stat().st_size > 512)
+    if txt is not None:
+        own = [w for w in wavs if w.stem.lower().startswith(txt.stem.lower())]
+        wavs = own or wavs
+    if not wavs or len(wavs) > 2:
+        raise SystemExit(f"{folder}: expected one or two .wav files of one session, found {len(wavs)}")
+
+    def role(w: Path) -> str:
+        s = w.stem.lower()
+        if re.search(r"(^|[^a-z])(ot|others?|host|remote)$", s):
+            return "others"
+        if re.search(r"(^|[^a-z])(me|mic|microphone|local)$", s):
+            return "me"
+        return "?"
+    if len(wavs) == 1:
+        me, ot = wavs[0], None
+    else:
+        roles = [role(w) for w in wavs]
+        if sorted(roles) != ["me", "others"]:
+            raise SystemExit(f"{folder}: cannot tell the microphone file from the host file among "
+                             f"{', '.join(w.name for w in wavs)}; name them ...ME.WAV and ...OT.WAV")
+        me, ot = (wavs[0], wavs[1]) if roles[0] == "me" else (wavs[1], wavs[0])
+    name = (txt.stem if txt is not None else re.sub(r"[-_ ]?(me|mic|microphone|local)$", "", me.stem, flags=re.I)
+            or me.stem)
+    return me, ot, name
+
+
+def txt_path(me: Path) -> Path | None:
+    """The session's `.TXT`: `R0004ME.WAV` -> `R0004.TXT`, else the only `.txt` in the folder."""
+    p = me.parent / re.sub(r"(ME|OT)\.WAV$", ".TXT", me.name, flags=re.I)
+    if p.exists() and p != me:
+        return p
+    txts = [q for q in me.parent.glob("*") if q.suffix.lower() == ".txt"]
+    return txts[0] if len(txts) == 1 else None
+
+
 def read_txt(me: Path) -> list[tuple[str, str]]:
     """Every `key=value` line of the device's `.TXT` beside the WAVs (`R0004ME.WAV` -> `R0004.TXT`), in order,
     repeated keys included (`drop_me=` appears once per loss event). Missing or unreadable: empty list."""
-    p = me.parent / re.sub(r"(ME|OT)\.WAV$", ".TXT", me.name, flags=re.I)
-    if not p.exists():
+    p = txt_path(me)
+    if p is None:
         return []
     pairs = []
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -598,6 +659,36 @@ def _whisper_run(files: list[Path], model: str, lang: str, threads: int, vad_thr
         raise SystemExit(f"whisper-cli failed:\n{res.stderr[-2000:]}")
 
 
+SPILL_MAX_WORDS = 2         # a word or two...
+SPILL_CHARS_PER_S = 20.0    # ...squeezed into an impossibly short time (speech is about 12-15 letters/s)
+SPILL_REACH_S = 0.35        # ...at the very start of a piece
+
+
+def repair_spill(segs: list[Segment], table: list[tuple[float, float, float]]) -> list[Segment]:
+    """Put back words that whisper timed into the next stitched piece although they end the previous one.
+
+    Pieces are joined with only 0.08 s of silence, and whisper's segment boundaries are often a few tenths
+    of a second late, so the last word of an utterance ("...встречу по | проекту.") lands at the start of
+    the next piece, which can be minutes later and another speaker. Such a fragment is recognisable: one or
+    two words ending a sentence, crammed into a fraction of a second at a piece start, right after a
+    segment that stops mid-sentence. It is appended to that segment."""
+    starts = [a for _pos, a, _b in table[1:]]
+    out: list[Segment] = []
+    for s in sorted(segs, key=lambda x: x.start):
+        words = s.text.split()
+        dur = max(s.end - s.start, 0.01)
+        prev = out[-1] if out else None
+        if (prev is not None and 0 < len(words) <= SPILL_MAX_WORDS and s.text.rstrip()[-1:] in ".!?…"
+                and len(s.text.strip()) / dur > SPILL_CHARS_PER_S
+                and any(0 <= s.start - a <= SPILL_REACH_S and prev.end <= a for a in starts)
+                and prev.text.rstrip()[-1:] not in ".!?…"):
+            out[-1] = Segment(prev.start, prev.end, prev.text.rstrip() + " " + s.text.strip(), prev.speaker,
+                              min(prev.conf, s.conf), prev.lang)
+            continue
+        out.append(s)
+    return out
+
+
 def _collect(group: list[Piece], f: Path, speaker: str) -> tuple[str, list[Segment]]:
     out = next((c for c in (Path(str(f) + ".json"), f.with_suffix(".json")) if c.exists()), None)
     if out is None:  # the VAD found no speech in this chunk
@@ -607,7 +698,7 @@ def _collect(group: list[Piece], f: Path, speaker: str) -> tuple[str, list[Segme
     placed: list[Segment] = []
     for x in part:
         placed += place_segment(x, table)
-    return chunk_lang, placed
+    return chunk_lang, repair_spill(placed, table)
 
 
 def transcribe_whisper_batch(items: list[tuple[Path, list[list[Piece]], str]], model: str, lang: str,
@@ -977,26 +1068,230 @@ def fmt_time(t: float) -> str:
     return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60:02d}:{t % 60:02d}"
 
 
+def speaker_order(turns: list[Segment], names: dict[str, str]) -> list[str]:
+    """Display names of the speakers in order of first appearance."""
+    out: list[str] = []
+    for t in sorted(turns, key=lambda x: x.start):
+        n = names.get(t.speaker, t.speaker)
+        if n not in out:
+            out.append(n)
+    return out
+
+
 def render_markdown(turns: list[Segment], name: str, date: str, duration: float, language: str,
                     names: dict[str, str], tail: list[Segment] | None = None,
-                    warnings: list[str] | None = None) -> str:
+                    warnings: list[str] | None = None, speakers: list[str] | None = None) -> str:
     head = ["---", f"title: Запись {name}", f"date: {date}", f"duration: {fmt_time(duration)}",
-            f"language: {language or 'unknown'}", f"source: {name}"] + list(warnings or [])
+            f"language: {language or 'unknown'}", f"source: {name}"]
+    if speakers:
+        head.append("speakers: [" + ", ".join(speakers) + "]")
+    head += list(warnings or [])
     if tail:
         head.append(f"tail_from: {fmt_time(tail[0].start)}")
     lines = head + ["tags: [myplaud, transcript]", "---", "", f"# Запись {name}", ""]
     if not turns:
         lines.append("_Речь не обнаружена._")
     for t in turns:
-        lines.append(f"**[{fmt_time(t.start)}] {names[t.speaker]}:** {t.text}")
+        lines.append(f"**[{fmt_time(t.start)}] {names.get(t.speaker, t.speaker)}:** {t.text}")
         lines.append("")
     if tail:
         lines += ["## Хвост (после основной части)", "",
                   "_Редкая речь в конце записи: разговор, судя по плотности, окончен. Ничего не удалено._", ""]
         for t in tail:
-            lines.append(f"**[{fmt_time(t.start)}] {names[t.speaker]}:** {t.text}")
+            lines.append(f"**[{fmt_time(t.start)}] {names.get(t.speaker, t.speaker)}:** {t.text}")
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+# --------------------------------------------------------------------------- diarization
+
+def diarize_targets(mode: str, has_others: bool) -> list[str]:
+    """Which streams to split into speakers. `auto`: the host stream when there is one (several remote
+    participants), else the microphone (a room in a dictation / doctor-visit session)."""
+    if mode == "off":
+        return []
+    if mode == "auto":
+        return ["others"] if has_others else ["me"]
+    if mode == "both":
+        return ["me", "others"] if has_others else ["me"]
+    if mode == "others" and not has_others:
+        return []
+    return [mode]
+
+
+def label_speakers(stream: str, clusters: list[int], matched: dict[int, tuple[str, float]], owner: int | None,
+                   me_name: str, base: str, next_number: int) -> tuple[dict[int, str], int]:
+    """Display names for one stream's clusters: an enrolled voice gets its name ("me" -> `me_name`), the
+    owner cluster of the microphone stream gets `me_name`, everyone else `base N` (numbered across the
+    whole note) or just `base` when they are the only unnamed person in a host-only diarization."""
+    names: dict[int, str] = {}
+    for k in clusters:
+        if k in matched:
+            names[k] = me_name if matched[k][0] == "me" else matched[k][0]
+        elif stream == "me" and k == owner and me_name not in names.values():
+            names[k] = me_name
+    unnamed = [k for k in clusters if k not in names]
+    for k in unnamed:
+        names[k] = f"{base} {next_number}"
+        next_number += 1
+    return names, next_number
+
+
+def diarize_streams(streams: dict[str, Path], segs_by_stream: dict[str, list[Segment]],
+                    levels_by_stream: dict[str, list[float]], targets: list[str], args, work: Path,
+                    stage_s: dict[str, dict[str, float]]) -> tuple[dict[str, list[Segment]], dict[str, str], dict]:
+    """Split the target streams into speakers. Returns (segments by stream with per-speaker ids like
+    `others#2`, display names of those ids, a report for the JSON)."""
+    import diarize as dz
+    profiles = dz.load_profiles()
+    names: dict[str, str] = {}
+    report: dict = {"engine": f"sherpa-onnx, {dz.EMBEDDING_NAME}", "threshold": args.diar_threshold,
+                    "profiles": sorted(profiles), "streams": {}}
+    number = 1
+    out = dict(segs_by_stream)
+    extractor = None
+    for stream in targets:
+        if stream not in streams or not segs_by_stream.get(stream):
+            continue
+        t0 = time.perf_counter()
+        report_progress("diarization", f"Finding speakers in {stream}", speaker=stream)
+        wav16 = work / f"diar-{stream}.wav"
+        prepare_for_asr(streams[stream], wav16, normalize=False)
+        samples = dz.read_wav16k(wav16)
+        n = args.speakers_me if (stream == "me" and "others" in targets) else args.speakers
+        turns = dz.diarize(samples, num_speakers=n, threshold=args.diar_threshold, threads=args.threads)
+        if not turns:
+            continue
+        spans = dz.turn_spans(turns)
+        clusters = sorted(spans)
+        if extractor is None and profiles:
+            extractor = dz._extractor(args.threads)
+        centroids = {k: c for k in clusters
+                     if profiles and (c := dz.embedding(samples, spans[k], args.threads, extractor)) is not None}
+        matched = dz.match_profiles(centroids, profiles) if profiles else {}
+        owner, owner_by = None, None
+        if stream == "me":
+            owner = next((k for k, (nm, _s) in matched.items() if nm == "me"), None)
+            owner_by = "voice profile" if owner is not None else None
+            if owner is None:
+                owner = dz.pick_owner(dz.cluster_levels(turns, levels_by_stream[stream], FRAME_S))
+                owner_by = "loudest speaker" if owner is not None else None
+        display, number = label_speakers(stream, clusters, matched, owner, args.me_name, args.speaker_label, number)
+        if stream == "others" and len(clusters) == 1 and not matched:
+            display = {clusters[0]: args.speaker_label}   # one remote person: no number
+            number -= 1
+        ids = {k: f"{stream}#{k + 1}" for k in clusters}
+        for k in clusters:
+            names[ids[k]] = display[k]
+        assigned, n_split = dz.assign(segs_by_stream[stream], turns, lambda k: ids[k], split_by_weights)
+        out[stream] = assigned
+        talk = dz.speaker_time(turns)
+        stage_s[stream]["diarize"] = time.perf_counter() - t0
+        report["streams"][stream] = {
+            "speakers": len(clusters), "turns": len(turns), "split_segments": n_split,
+            "owner": ids[owner] if owner is not None else None, "owner_by": owner_by,
+            "clusters": {ids[k]: {"name": display[k], "speech_s": round(talk.get(k, 0.0), 1),
+                                  **({"profile": matched[k][0], "similarity": matched[k][1]} if k in matched else {})}
+                         for k in clusters}}
+        who = ", ".join(f"{display[k]} {talk.get(k, 0):.0f} s" for k in clusters)
+        print(f"  {stream}: {len(clusters)} speaker(s): {who}" + (f"; owner by {owner_by}" if owner_by else "")
+              + (f"; {n_split} segment(s) split at a speaker change" if n_split else ""))
+    # Rename "Собеседник 1, 2, ..." in order of first appearance with --speaker-names.
+    if args.speaker_names:
+        wanted = [x.strip() for x in args.speaker_names.split(",") if x.strip()]
+        auto = [n for n in speaker_order([s for v in out.values() for s in v], names)
+                if re.fullmatch(re.escape(args.speaker_label) + r"( \d+)?", n)]
+        rename = dict(zip(auto, wanted))
+        names = {k: rename.get(v, v) for k, v in names.items()}
+        for c in (c for st in report["streams"].values() for c in st["clusters"].values()):
+            c["name"] = rename.get(c["name"], c["name"])
+    return out, names, report
+
+
+def learn_owner_voice(me_wav: Path, me_segs: list[Segment], work: Path, threads: int) -> str | None:
+    """Update the owner's voice profile from the microphone stream of a two-stream session (only the owner
+    talks into it; the bleed gate has already removed the host's words). Returns a log line or None."""
+    import diarize as dz
+    spans = [(s.start, s.end) for s in me_segs if s.end - s.start >= 1.0]
+    if sum(b - a for a, b in spans) < 10.0:
+        return None
+    wav16 = work / "voice-me.wav"
+    prepare_for_asr(me_wav, wav16, normalize=False)
+    emb = dz.embedding(dz.read_wav16k(wav16), spans, threads)
+    if emb is None:
+        return None
+    p = dz.save_profile("me", emb, sum(b - a for a, b in spans))
+    return f"  voice profile 'me' updated ({p})"
+
+
+def enroll_voice(name: str, wav: Path, threads: int) -> int:
+    import diarize as dz
+    if why := dz.unavailable():
+        raise SystemExit(why)
+    with tempfile.TemporaryDirectory() as td:
+        wav16 = Path(td) / "enroll.wav"
+        prepare_for_asr(wav, wav16, normalize=False)
+        samples = dz.read_wav16k(wav16)
+    emb = dz.embedding(samples, [(0.0, len(samples) / 16000)], threads)
+    if emb is None:
+        raise SystemExit(f"{wav}: not enough speech for a voice profile (need at least 2 s)")
+    p = dz.save_profile(name, emb, len(samples) / 16000, update=False)
+    print(f"enrolled '{name}' from {wav} -> {p}")
+    return 0
+
+
+def list_voices() -> int:
+    import diarize as dz
+    d = dz.voices_dir()
+    files = sorted(d.glob("*.json")) if d.exists() else []
+    if not files:
+        print(f"no voice profiles in {d}")
+    for p in files:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        stale = "" if data.get("model") == dz.EMBEDDING_NAME else "  (other embedding model: ignored)"
+        print(f"{data.get('name', p.stem)}: {data.get('sessions', 1)} session(s), "
+              f"{data.get('speech_s', 0)} s, updated {data.get('updated', '?')}{stale}")
+    return 0
+
+
+def rerender(json_path: Path, renames: list[str], out: Path | None) -> int:
+    """Write the note again from a run's JSON with changed speaker names: no audio, no ASR."""
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    names: dict[str, str] = dict(data.get("speakers") or {})
+    for r in renames:
+        old, sep, new = r.partition("=")
+        if not sep or not new.strip():
+            raise SystemExit(f"--rename wants OLD=NEW, got {r!r}")
+        hits = [k for k, v in names.items() if v == old.strip() or k == old.strip()]
+        if not hits:
+            raise SystemExit(f"no speaker {old!r}; speakers: {', '.join(names.values())}")
+        for k in hits:
+            names[k] = new.strip()
+    fields = {f for f in Segment.__dataclass_fields__}
+    turns = [Segment(**{k: v for k, v in t.items() if k in fields}) for t in data.get("turns", [])]
+    for t in turns:
+        names.setdefault(t.speaker, t.speaker)
+    tail_from = data.get("tail_from")
+    body = [t for t in turns if tail_from is None or t.start < tail_from]
+    tail = [t for t in turns if tail_from is not None and t.start >= tail_from]
+    name = data["session"]
+    date = data.get("date") or dt.date.today().isoformat()
+    shares = data.get("languages") or {}
+    speakers = speaker_order(turns, names)
+    md = (out or json_path.parent) / f"{date} {name}.md"
+    md.write_text(render_markdown(body, name, date, data.get("duration", 0.0), format_languages(shares), names,
+                                  tail, health_warnings(data.get("health") or {}),
+                                  speakers if len(speakers) > 1 or data.get("diarization") else None),
+                  encoding="utf-8")
+    data["speakers"] = {k: names[k] for k in data.get("speakers") or {}}
+    json_path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"wrote {md}")
+    report_progress("complete", "Note written again", session=name, markdown=str(md), json=str(json_path),
+                    speakers=speakers)
+    return 0
 
 
 # --------------------------------------------------------------------------- main
@@ -1145,7 +1440,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("session", nargs="?", help="R0004, R0004ME.WAV or a path; default: newest on the card")
     ap.add_argument("--dir", type=Path, help="folder with the WAV files (default: the SD card, then cwd)")
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"output folder (default: {DEFAULT_OUT})")
+    ap.add_argument("--out", type=Path, default=None, help=f"output folder (default: {DEFAULT_OUT})")
     ap.add_argument("--backend", choices=["whisper-cpp", "stub"], default="whisper-cpp")
     ap.add_argument("--model", default=DEFAULT_MODEL, help="ggml model name or path (default: %(default)s)")
     ap.add_argument("--lang", default="auto", help="auto, ru, pl, en ... (default: auto)")
@@ -1190,18 +1485,53 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-turn-words", type=int, default=TURN_MAX_WORDS,
                     help="...or this many words (default: %(default)s)")
     ap.add_argument("--me-name", default="Я")
-    ap.add_argument("--others-name", default="Остальные")
+    ap.add_argument("--others-name", default="Остальные",
+                    help="label of the host stream when it is not split into speakers (default: %(default)s)")
+    ap.add_argument("--diarize", choices=["auto", "others", "me", "both", "off"], default="auto",
+                    help="split streams into speakers: auto = the host stream, or the microphone in a dictation "
+                         "session (default: %(default)s; needs sherpa-onnx, else auto falls back to off)")
+    ap.add_argument("--speakers", type=int, default=None,
+                    help="number of speakers in the diarized stream when known (default: estimated)")
+    ap.add_argument("--speakers-me", type=int, default=None,
+                    help="number of speakers in the microphone stream with --diarize both (default: estimated)")
+    ap.add_argument("--diar-threshold", type=float, default=0.7,
+                    help="clustering threshold: higher = fewer speakers (default: %(default)s)")
+    ap.add_argument("--speaker-label", default="Собеседник",
+                    help="label for people found by diarization, numbered (default: %(default)s)")
+    ap.add_argument("--speaker-names", default=None,
+                    help="comma-separated names for Собеседник 1, 2, ... in order of first appearance")
+    ap.add_argument("--no-learn-voice", action="store_true",
+                    help="do not update the owner's voice profile from this session's microphone stream")
+    ap.add_argument("--enroll", nargs=2, metavar=("NAME", "WAV"),
+                    help="store a voice profile for NAME from a clip of them speaking, and exit")
+    ap.add_argument("--list-voices", action="store_true", help="list stored voice profiles and exit")
+    ap.add_argument("--rerender", type=Path, metavar="JSON",
+                    help="write the note again from a previous run's .json (no ASR), e.g. with --rename, and exit")
+    ap.add_argument("--rename", action="append", default=[], metavar="OLD=NEW",
+                    help="with --rerender: change a speaker's display name (repeatable)")
     ap.add_argument("--date", default=None,
                     help="date for the note (default: the session's own start from its .TXT, else today)")
-    ap.add_argument("--download-model", metavar="NAME", help="download a ggml model and exit")
+    ap.add_argument("--download-model", metavar="NAME",
+                    help="download a ggml model (or 'diarization' for the speaker models) and exit")
     args = ap.parse_args(argv)
 
     if args.download_model:
-        download_model(args.download_model)
+        if args.download_model == "diarization":
+            import diarize as dz
+            dz.download_models()
+        else:
+            download_model(args.download_model)
         return 0
+    if args.list_voices:
+        return list_voices()
+    if args.rerender:
+        return rerender(args.rerender, args.rename, args.out)
+    args.out = args.out or DEFAULT_OUT
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             raise SystemExit(f"{tool} not found (brew install ffmpeg)")
+    if args.enroll:
+        return enroll_voice(args.enroll[0], Path(args.enroll[1]), args.threads)
 
     t_start = time.perf_counter()
     me, others, name = find_pair(args.session, args.dir)
@@ -1224,6 +1554,7 @@ def main(argv: list[str] | None = None) -> int:
     ot_segs: list[Segment] = []
     me_regions: list[tuple[float, float]] = []
     me_levels: list[float] = []
+    ot_levels: list[float] = []
     ot_regions: list[tuple[float, float]] = []
     streams = [(p_, sp) for p_, sp in ((me, "me"), (others, "others")) if p_ is not None]
     stage_s: dict[str, dict[str, float]] = {sp: {} for _p, sp in streams}
@@ -1255,7 +1586,7 @@ def main(argv: list[str] | None = None) -> int:
         if speaker == "me":
             me_segs, me_regions, me_levels = segs, regions, levels
         else:
-            ot_segs, ot_regions = segs, regions
+            ot_segs, ot_regions, ot_levels = segs, regions, levels
     streams_wall_s = time.perf_counter() - t_decode
     report_progress("postprocessing", "Merging streams and filtering segments")
     if me_segs and ot_regions and not args.no_bleed_gate:
@@ -1269,6 +1600,37 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  bleed: dropped {len(bleed)} microphone segment(s): "
                   + ", ".join(f"{k} {v}" for k, v in sorted(bleed_reasons.items())))
             all_dropped += bleed
+
+    # Speaker diarization: split a stream that holds several people into one label per person.
+    targets = diarize_targets(args.diarize, others is not None)
+    learn = others is not None and bool(me_segs) and not args.no_learn_voice and "me" not in targets
+    diar_report = None
+    why = None
+    if targets or learn:
+        import diarize as dz
+        why = dz.unavailable()
+        if why and targets:
+            if args.diarize != "auto":
+                raise SystemExit(f"diarization: {why}")
+            print(f"  note: speaker diarization off: {why}")
+        if why:
+            targets, learn = [], False
+    if targets or learn:
+        t_diar = time.perf_counter()
+        with tempfile.TemporaryDirectory() as td:
+            if targets:
+                segs_map, diar_names, diar_report = diarize_streams(
+                    {"me": me, **({"others": others} if others else {})}, {"me": me_segs, "others": ot_segs},
+                    {"me": me_levels, "others": ot_levels}, targets, args, Path(td), stage_s)
+                me_segs, ot_segs = segs_map["me"], segs_map.get("others", [])
+                names.update(diar_names)
+                diar_report["seconds"] = round(time.perf_counter() - t_diar, 2)
+            if learn:
+                try:
+                    if line := learn_owner_voice(me, me_segs, Path(td), args.threads):
+                        print(line)
+                except Exception as e:      # a profile update must never cost the transcript
+                    print(f"  note: voice profile not updated: {e}")
     all_segments = me_segs + ot_segs
     turn_input, bc_dropped = apply_backchannels(all_segments, args.backchannels)
     all_dropped += bc_dropped
@@ -1291,11 +1653,16 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     report_progress("writing", "Writing transcript and JSON", session=name)
     md = args.out / f"{date} {name}.md"
-    md.write_text(render_markdown(body, name, date, duration, language, names, tail, warnings), encoding="utf-8")
+    speakers = speaker_order(turns, names)
+    md.write_text(render_markdown(body, name, date, duration, language, names, tail, warnings,
+                                  speakers if len(speakers) > 1 or diar_report else None), encoding="utf-8")
     (args.out / f"{name}.json").write_text(
-        json.dumps({"session": name, "duration": duration, "language": dominant,
+        json.dumps({"session": name, "date": date, "duration": duration, "language": dominant,
                     "languages": {k: round(v, 3) for k, v in shares.items()},
                     "health": health,
+                    "speakers": {sid: names.get(sid, sid) for sid in
+                                 dict.fromkeys(t.speaker for t in sorted(turns, key=lambda x: x.start))},
+                    "diarization": diar_report,
                     "timings": timings,
                     "tail_from": tail[0].start if tail else None,
                     "turns": [asdict(t) for t in turns],
@@ -1304,7 +1671,8 @@ def main(argv: list[str] | None = None) -> int:
                                 sorted(all_dropped, key=lambda x: x[0].start)]},
                    ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"wrote {md}  ({len(turns)} turns)")
-    report_progress("complete", "Transcription complete", session=name, turns=len(turns))
+    report_progress("complete", "Transcription complete", session=name, turns=len(turns), markdown=str(md),
+                    json=str(args.out / f"{name}.json"), speakers=speakers)
     return 0
 
 

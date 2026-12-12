@@ -41,7 +41,7 @@ R0017 (62.5 min two-way Russian call, 0 dropped samples; 633 turns: 294 "Я", 33
 - A6: R0017: no line made only of Latin-script words in a session whose detected languages are Russian only, except an allow-listed set; "I'm going to go.", "Thank you." and "Ah ah, non mais..." are gone from "Я"; the backchannel policy is implemented and covered by a unit test; transcription time is printed and below 0.5x real time (31 min for this recording).
 
 ## Out of scope
-Diarization within one stream (the device already separates "me" and "others"), summaries (M3).
+Summaries (M3). Diarization within one stream was out of scope here; it is now done in `stt/diarize.py` (several remote participants in "others", several people in a microphone-only session).
 
 ## Open questions
 - Is an audio-capable Gemma runnable locally on this Mac with acceptable speed?

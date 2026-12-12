@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "myplaud-stt"
+version = "0.2.0"
+description = "myPlaud recordings -> speaker-labelled Markdown transcripts (whisper.cpp + speaker diarization)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Personal project" }
+dependencies = []   # the transcript itself needs only the standard library (+ ffmpeg and whisper-cli)
+
+[project.optional-dependencies]
+# Speaker diarization (several people in one stream): sherpa-onnx brings its own onnxruntime.
+diarize = ["sherpa-onnx>=1.10", "numpy>=1.24"]
+
+[project.scripts]
+myplaud = "transcribe:main"
+
+[tool.setuptools]
+py-modules = ["transcribe", "diarize", "evaluate", "audacity_project"]
