@@ -1,0 +1,51 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stt:
+    name: stt (Python ${{ matrix.python }}${{ matrix.extra && ', diarize' || '' }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.10"     # oldest supported; standard library only (the no-diarization path)
+          - python: "3.13"
+          - python: "3.12"     # the packaged tool with the diarization extra installed
+            extra: diarize
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the package with [diarize]
+        if: matrix.extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install './stt[diarize]'
+          myplaud --help > /dev/null
+          python -c "import sherpa_onnx, numpy; print('sherpa-onnx', sherpa_onnx.__version__)"
+      - name: Unit tests
+        run: python -m unittest discover -s stt/tests -v
+
+  firmware-host:
+    name: firmware host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        env:
+          CXX: clang++
+        run: firmware/test/run_host_tests.sh
