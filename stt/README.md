@@ -1,28 +1,74 @@
 # stt: recordings -> speaker-labelled transcript
 
-`transcribe.py` turns the two WAV files of a myPlaud session into one Markdown note.
+`transcribe.py` (installed as the `myplaud` command) turns a myPlaud export — `R<nnnn>.TXT` plus one or two
+WAV files — into one Markdown note with one label per speaker.
 
-    R0004ME.WAV  (microphone, "Я")      \
-                                          > per-stream ASR -> merge by time -> "2026-10-15 R0004.md"
-    R0004OT.WAV  (host audio, "Остальные")/
+    R0004ME.WAV  (microphone: "Я", or everyone in the room)  \
+                                                              > ASR per stream -> diarization -> merge -> "2026-10-15 R0004.md"
+    R0004OT.WAV  (host audio: Собеседник 1, 2, 3 ...)         /
+    R0004.TXT    (date, drops, stop reason)
 
-The speaker label comes from which file a phrase is in, so no diarization is needed. Standard library
-only; external tools: `ffmpeg` and `whisper-cli` (whisper.cpp).
+Which file a phrase is in separates the owner from the host's audio; speaker diarization then splits a
+stream that holds several people (the remote participants of a call, or a doctor and the owner in a
+microphone-only session). External tools: `ffmpeg` and `whisper-cli` (whisper.cpp). Diarization adds two
+Python packages (`sherpa-onnx`, `numpy`) and about 35 MB of models; without them the tool still runs on the
+standard library and labels by stream only.
 
 ## Setup (once)
 
-    brew install whisper-cpp                                   # provides whisper-cli (Metal on Apple silicon)
-    python3 stt/transcribe.py --download-model large-v3-turbo-q5_0   # ~570 MB into ~/.cache/myplaud/models
-    python3 stt/transcribe.py --download-model silero-v5.1.2         # ~1 MB voice-activity model (recommended)
+    brew install whisper-cpp ffmpeg                            # whisper-cli (Metal on Apple silicon); Linux: build whisper.cpp
+    uv tool install --from ./stt 'myplaud-stt[diarize]'        # the `myplaud` command, with diarization
+    #   or: pip install './stt[diarize]'   or, without installing: python3 stt/transcribe.py ...
+    myplaud --download-model large-v3-turbo-q5_0               # ~570 MB into ~/.cache/myplaud/models
+    myplaud --download-model silero-v5.1.2                     # ~1 MB voice-activity model (recommended)
+    myplaud --download-model diarization                       # ~35 MB speaker models (sherpa-onnx releases)
 
 ## Use
 
-    python3 stt/transcribe.py              # newest session on the SD card (/Volumes/M5CARD/MYPLAUD)
-    python3 stt/transcribe.py R0004        # a given session
-    python3 stt/transcribe.py R0004 --lang ru --out ~/Documents/notes
+    myplaud                                # newest session on the SD card (/Volumes/M5CARD/MYPLAUD, /media/$USER/*/MYPLAUD)
+    myplaud R0004                          # a given session
+    myplaud /path/to/R0004.TXT             # an export: the .TXT and its WAV files beside it
+    myplaud /path/to/export-folder         # a folder with one export (also renamed files: x.txt, x-me.wav, x-ot.wav)
+    myplaud R0004 --lang ru --out ~/Documents/notes --speakers 3 --speaker-names "Анна,Пётр,Ольга"
 
-The note goes to `~/Library/Mobile Documents/com~apple~CloudDocs/myPlaud/` (iCloud Drive, readable on the
-phone); change it with `--out` or `MYPLAUD_OUT`. The note date comes from the session's own `start=` in
+The note goes to `~/Library/Mobile Documents/com~apple~CloudDocs/myPlaud/` on a Mac (iCloud Drive, readable
+on the phone) and `~/Documents/myPlaud/` elsewhere; change it with `--out` or `MYPLAUD_OUT`.
+
+## Speakers (diarization)
+
+`--diarize auto` (default) splits the host stream into its participants, and in a microphone-only session
+the microphone stream into everyone in the room. `others`, `me`, `both` and `off` choose explicitly
+(`both`: a headset session where someone else also spoke into the device's microphone).
+
+- Labels: the owner is `Я` (`--me-name`), everyone else `Собеседник 1`, `Собеседник 2`, ... in order of first
+  appearance (`--speaker-label`); a host stream with one person is just `Собеседник`. `--speaker-names
+  "Анна,Пётр"` names them in that order. The front matter lists them: `speakers: [Я, Собеседник 1, ...]`.
+- Number of people: estimated by clustering; `--speakers N` fixes it for the diarized stream (and
+  `--speakers-me N` for the microphone with `--diarize both`). `--diar-threshold` (default 0.7) moves the
+  estimate: higher merges similar voices, lower splits more.
+- Who is "Я" in a microphone-only session: the cluster that matches the owner's voice profile, else the
+  clearly loudest one (the person wearing the device, at least 3 dB above the rest), else nobody is named
+  `Я` and everyone is numbered. The JSON says which rule decided (`diarization.streams.me.owner_by`).
+- Voice profiles (`~/.cache/myplaud/voices`, `MYPLAUD_VOICES`): every two-stream session updates the owner's
+  profile `me` from the microphone stream, where only the owner talks (`--no-learn-voice` skips it).
+  `myplaud --enroll "Анна" anna.wav` stores a profile from a clip of someone speaking (10-60 s is plenty);
+  that person is then named in every session where they are recognised. `--list-voices` shows them.
+  Profiles are voice embeddings, not audio; they never leave the machine and are not in the transcript.
+- Engine: sherpa-onnx (pyannote segmentation-3.0 + WeSpeaker ResNet34 embeddings), CPU-only: about 6.4 s per
+  minute of diarized audio on a 4-core desktop (measured on 10 min, 4 speakers, all found). A Whisper segment that spans a speaker change is split at the
+  change, the words shared out by time and the cut moved to a nearby sentence end.
+- Without `sherpa-onnx` installed, `auto` prints a note and labels by stream (`Я` / `Остальные`); an explicit
+  mode fails instead.
+
+## For a GUI / the desktop app
+
+The command line is the interface: a front end runs `myplaud <export> --out DIR [options]` and reads
+stdout. Every stage prints one line `PROGRESS {"stage": ..., "message": ...}` (stages: `starting`,
+`analysis`, `preparation`, `transcription`, `postprocessing`, `diarization`, `writing`, `complete`); the
+`complete` event carries the paths of the `.md` and `.json` and the speaker names. Exit status 0 means the
+note was written; anything else comes with a message on stderr. The `.json` holds the turns with stable
+speaker ids (`me`, `others#1`, ...) and their display names under `speakers`, so a GUI can offer renaming
+and re-render the note without running the ASR again. The note date comes from the session's own `start=` in
 `R<nnnn>.TXT` when the device clock had a source, else from today (`--date` to override); the log line
 also prints `clock_source` and `clock_err_s`, so a dated session can be told from a guessed one.
 

@@ -8,7 +8,7 @@ The device sits between a computer and a headset. To the host it is a USB headse
                                                               > ASR per stream -> merge by time -> note.md
     device microphone (me)               ->  R<nnnn>ME.WAV  /
 
-Which file a phrase comes from tells who said it, so no diarization is needed, and both streams share one clock.
+Which file a phrase comes from separates the owner from the host's audio, and both streams share one clock. Speaker diarization then splits a stream with several people in it: the remote participants of a call, or everyone in the room in a microphone-only session.
 
 Personal project, single user. Recording other people requires their consent, which is the user's responsibility.
 
@@ -20,6 +20,7 @@ Personal project, single user. Recording other people requires their consent, wh
 | Reliable long recordings (FIFO sized to free RAM, drop accounting in `R<nnnn>.TXT`) | Works; 1 h+ session not yet measured |
 | Device UX: screen states, hold-to-stop, volume keys, beeps and flash, battery, link indicator, file mode | Mostly done, see `specs/M4-device-ux.md` |
 | Transcript for Russian speech (whisper.cpp + Silero VAD) | Works; Polish, English and mixed speech not tested |
+| Speaker diarization inside a stream (sherpa-onnx), `myplaud` command | Works on synthetic exports; not yet tried on a real multi-person call |
 | Desktop companion app (card housekeeping, transcription, updates) | Intent only: `INTENT-desktop.md` |
 | Phone as host, ME-only dictation mode, remote ASR | Not started |
 
@@ -56,9 +57,12 @@ Flash over USB (`idf.py flash`, hold G0 while connecting if the port is taken by
 
 ### Transcripts
 
-    brew install whisper-cpp
-    python3 stt/transcribe.py --download-model large-v3-turbo-q5_0
-    python3 stt/transcribe.py              # newest session on the card
+    brew install whisper-cpp ffmpeg
+    uv tool install './stt[diarize]'       # the `myplaud` command
+    myplaud --download-model large-v3-turbo-q5_0
+    myplaud --download-model silero-v5.1.2
+    myplaud --download-model diarization
+    myplaud                                # newest session on the card, or: myplaud path/to/R0004.TXT
 
 The note goes to iCloud Drive `myPlaud/` by default. Full options: `stt/README.md`.
 
